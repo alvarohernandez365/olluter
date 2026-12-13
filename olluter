@@ -1,0 +1,483 @@
+#!/usr/bin/env bash
+# olluter - a friendly menu for tmux sessions.
+#
+#   olluter                 open the session menu
+#   olluter --install-tmux  install tmux for you (asks first)
+#   olluter --help          show help
+#   olluter --version       show version
+#
+# On the list: arrows (or a number) to choose, Enter to select,
+# then Open / Close / Back. Inside a session press Ctrl-b then d to come back.
+# Ctrl-x leaves olluter.
+
+OLLUTER_VERSION="1.1.0"
+REFRESH_SECONDS="${OLLUTER_REFRESH:-3}"
+
+# ====================================================================
+#  tmux installer (also used by install.sh)
+# ====================================================================
+install_tmux() {
+  local assume_yes=${1:-0} sudo="" pm="" cmd=""
+  if command -v tmux >/dev/null 2>&1; then
+    echo "tmux is already installed ($(tmux -V))."
+    return 0
+  fi
+
+  if [[ "$(uname -s)" == Darwin ]]; then
+    if command -v brew >/dev/null 2>&1; then
+      pm=Homebrew; cmd="brew install tmux"
+    else
+      echo "To install tmux on a Mac you first need Homebrew (https://brew.sh)."
+      echo "Install Homebrew, then run:  brew install tmux"
+      return 1
+    fi
+  else
+    if   command -v apt-get >/dev/null 2>&1; then pm=apt;    cmd="apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux"
+    elif command -v dnf     >/dev/null 2>&1; then pm=dnf;    cmd="dnf install -y -q tmux"
+    elif command -v yum     >/dev/null 2>&1; then pm=yum;    cmd="yum install -y -q tmux"
+    elif command -v pacman  >/dev/null 2>&1; then pm=pacman; cmd="pacman -Sy --noconfirm tmux"
+    elif command -v zypper  >/dev/null 2>&1; then pm=zypper; cmd="zypper -n -q install tmux"
+    elif command -v apk     >/dev/null 2>&1; then pm=apk;    cmd="apk add -q tmux"
+    elif command -v brew    >/dev/null 2>&1; then pm=Homebrew; cmd="brew install tmux"
+    else
+      echo "I couldn't find a package manager I know. Please install tmux yourself."
+      return 1
+    fi
+    if [[ $pm != Homebrew && $(id -u) -ne 0 ]]; then
+      if command -v sudo >/dev/null 2>&1; then
+        sudo="sudo"
+      else
+        echo "Installing tmux needs administrator rights, and 'sudo' isn't available."
+        echo "Ask your administrator to install tmux, or log in as root and run:  $cmd"
+        return 1
+      fi
+    fi
+  fi
+
+  if [[ $assume_yes != 1 ]]; then
+    if [[ ! -r /dev/tty ]]; then
+      echo "tmux is not installed. Install it with:  ${sudo:+$sudo }$cmd"
+      return 1
+    fi
+    printf "olluter needs tmux. Install it now using %s? [Y/n] " "$pm"
+    local ans; IFS= read -r ans </dev/tty
+    if [[ $ans == [nN]* ]]; then
+      echo "Okay, not installing. You can do it later with:  olluter --install-tmux"
+      return 1
+    fi
+  fi
+
+  echo "Installing tmux with $pm${sudo:+ (you may be asked for your password)}..."
+  local log; log=$(mktemp 2>/dev/null || echo /tmp/olluter-tmux-install.log)
+  if [[ -n $sudo ]]; then
+    sudo sh -c "$cmd" >"$log" 2>&1
+  else
+    sh -c "$cmd" >"$log" 2>&1
+  fi
+  if command -v tmux >/dev/null 2>&1; then
+    rm -f "$log"
+    echo "tmux is installed ($(tmux -V))."
+  else
+    echo "Something went wrong: tmux still isn't installed. The last messages were:"
+    tail -n 8 "$log" | sed 's/^/    /'
+    rm -f "$log"
+    return 1
+  fi
+}
+
+usage() {
+  cat <<EOF
+olluter $OLLUTER_VERSION - a simple menu for your tmux sessions
+
+Usage:
+  olluter                  open the menu
+  olluter --install-tmux   install tmux (add -y to skip the question)
+
+On the list:
+  Up/Down or a number      choose a session
+  Enter                    select it
+  n                        start a new session
+  r                        refresh
+  Ctrl-x or q              leave olluter
+
+After selecting:
+  Left/Right + Enter, or o / c / b   Open, Close or Back
+
+Inside a session:
+  Ctrl-b then d            come back to the list (the session keeps running)
+EOF
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  -v|--version) echo "olluter $OLLUTER_VERSION"; exit 0 ;;
+  --install-tmux)
+    y=0; [[ "${2:-}" == -y || "${2:-}" == --yes ]] && y=1
+    install_tmux "$y"; exit $? ;;
+  "") ;;
+  *) echo "olluter: unknown option '$1'"; echo; usage; exit 2 ;;
+esac
+
+# ====================================================================
+#  checks
+# ====================================================================
+if ! command -v tmux >/dev/null 2>&1; then
+  echo "olluter needs tmux, which isn't installed yet."
+  install_tmux || exit 1
+  echo
+fi
+
+if [[ ! -t 0 || ! -t 1 ]]; then
+  echo "olluter must be run in an interactive terminal." >&2
+  exit 1
+fi
+
+if [[ -n "${TMUX:-}" ]]; then
+  current=$(tmux display-message -p '#S' 2>/dev/null)
+  echo "You're already inside a tmux session${current:+ (\"$current\")}."
+  echo
+  echo "Leave it first: press Ctrl-b, let go, then press d."
+  echo "Then type olluter again."
+  exit 1
+fi
+
+# ====================================================================
+#  look & feel
+# ====================================================================
+ESC=$'\e'
+if [[ -z "${NO_COLOR:-}" ]]; then
+  RST="$ESC[0m"; BOLD="$ESC[1m"
+  if (( $(tput colors 2>/dev/null || echo 8) >= 256 )); then
+    ACC="$ESC[38;5;81m"; DIM="$ESC[38;5;245m"; FAINT="$ESC[38;5;240m"
+    OK="$ESC[38;5;114m"; WARN="$ESC[38;5;221m"; BAD="$ESC[38;5;203m"
+    SEL="$ESC[48;5;24m$ESC[38;5;231m"; BTN="$ESC[48;5;238m$ESC[38;5;252m"
+    BTN_ON="$ESC[48;5;81m$ESC[38;5;16m$BOLD"; BTN_BAD="$ESC[48;5;203m$ESC[38;5;16m$BOLD"
+  else
+    ACC="$ESC[36m"; DIM="$ESC[2m"; FAINT="$ESC[2m"
+    OK="$ESC[32m"; WARN="$ESC[33m"; BAD="$ESC[31m"
+    SEL="$ESC[7m"; BTN="$ESC[7m"; BTN_ON="$ESC[46;30m$BOLD"; BTN_BAD="$ESC[41;30m$BOLD"
+  fi
+else
+  RST=""; BOLD=""; ACC=""; DIM=""; FAINT=""; OK=""; WARN=""; BAD=""
+  SEL="$ESC[7m"; BTN=""; BTN_ON="$ESC[7m"; BTN_BAD="$ESC[7m"
+fi
+
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) UTF=1 ;;
+  *) UTF=0 ;;
+esac
+if (( UTF )); then
+  TL="╭"; TR="╮"; BL="╰"; BR="╯"; HZ="─"; VT="│"; PTR="❯"; DOT="●"; SEP="·"
+  UPDN="↑↓"; LR="←→"; ENT="⏎"; CHECK="✓"
+else
+  TL="+"; TR="+"; BL="+"; BR="+"; HZ="-"; VT="|"; PTR=">"; DOT="*"; SEP="-"
+  UPDN="up/down"; LR="left/right"; ENT="Enter"; CHECK="ok"
+fi
+
+# bash 3 (macOS default) only accepts whole seconds for read -t
+if (( BASH_VERSINFO[0] >= 4 )); then ESC_WAIT=0.02; else ESC_WAIT=1; fi
+
+# ====================================================================
+#  terminal handling
+# ====================================================================
+SCREEN=0
+screen_on()  { (( SCREEN )) || printf '%s' "$ESC[?1049h$ESC[?25l"; SCREEN=1; }
+screen_off() { (( SCREEN )) && printf '%s' "$RST$ESC[?25h$ESC[?1049l"; SCREEN=0; }
+cursor_on()  { printf '%s' "$ESC[?25h"; }
+cursor_off() { printf '%s' "$ESC[?25l"; }
+
+quit() { screen_off; echo "Bye! Your sessions are still running. Type olluter to come back."; exit 0; }
+trap screen_off EXIT
+trap quit INT TERM
+NEED_DRAW=1
+trap 'NEED_DRAW=1' WINCH
+
+repeat() { local s="" i; for ((i = 0; i < $2; i++)); do s+="$1"; done; printf '%s' "$s"; }
+
+# read one key into KEY. Arrow keys become UP/DOWN/LEFT/RIGHT.
+read_key() {
+  KEY=""
+  IFS= read -rsn1 ${1:+-t "$1"} KEY || return 1
+  if [[ $KEY == "$ESC" ]]; then
+    local rest=""
+    IFS= read -rsn2 -t "$ESC_WAIT" rest
+    case "$rest" in
+      '[A'|'OA') KEY=UP ;;    '[B'|'OB') KEY=DOWN ;;
+      '[C'|'OC') KEY=RIGHT ;; '[D'|'OD') KEY=LEFT ;;
+      '') KEY=ESC ;;
+      *) IFS= read -rsn4 -t "$ESC_WAIT" rest; KEY=OTHER ;;
+    esac
+  fi
+  case "$KEY" in
+    $'\x18') KEY=CTRL_X ;;
+    $'\x7f'|$'\x08') KEY=BACKSPACE ;;
+    $'\t') KEY=TAB ;;
+    "") KEY=ENTER ;;
+  esac
+  return 0
+}
+
+# ====================================================================
+#  sessions
+# ====================================================================
+SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=()
+
+load_sessions() {
+  SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=()
+  local created wins att name
+  # tmux prints tabs as "_", so "|" is the separator; the name is last.
+  while IFS='|' read -r created wins att name; do
+    [[ -z "$name" ]] && continue
+    SESSIONS+=("$name"); S_CREATED+=("$created"); S_WINS+=("$wins"); S_ATT+=("$att")
+  done < <(tmux list-sessions -F '#{session_created}|#{session_windows}|#{session_attached}|#{session_name}' 2>/dev/null | sort -n)
+  SNAPSHOT="${SESSIONS[*]}|${S_WINS[*]}|${S_ATT[*]}"
+}
+
+ago() {
+  local s=$(( $(date +%s) - $1 ))
+  if   (( s < 60 ));    then echo "just now"
+  elif (( s < 3600 ));  then echo "$(( s / 60 )) min ago"
+  elif (( s < 86400 )); then echo "$(( s / 3600 )) h ago"
+  elif (( s < 172800 )); then echo "1 day ago"
+  else                       echo "$(( s / 86400 )) days ago"
+  fi
+}
+
+select_name() {  # move selection to a session by name, if it exists
+  local i
+  for i in "${!SESSIONS[@]}"; do [[ ${SESSIONS[$i]} == "$1" ]] && { SELECTED=$i; return; }; done
+}
+
+clamp_selection() {
+  local n=${#SESSIONS[@]}
+  (( SELECTED >= n )) && SELECTED=$(( n - 1 ))
+  (( SELECTED < 0 )) && SELECTED=0
+}
+
+# ====================================================================
+#  drawing
+# ====================================================================
+MODE=list          # list | action | confirm
+SELECTED=0
+ACTION=0           # 0 open, 1 close, 2 back
+TYPED=""
+FLASH=""
+
+box_line() {  # $1 = visible text, $2 = same text with colours; pads to width
+  local pad=$(( INNER - ${#1} ))
+  (( pad < 0 )) && pad=0
+  OUT+="  $FAINT$VT$RST $2$(repeat ' ' "$pad") $FAINT$VT$RST$ESC[K"$'\n'
+}
+
+draw() {
+  local cols host title right i name plain fancy wins age att namew=10 n=${#SESSIONS[@]}
+  cols=$(tput cols 2>/dev/null || echo 80)
+  WIDTH=$(( cols - 4 )); (( WIDTH > 76 )) && WIDTH=76; (( WIDTH < 40 )) && WIDTH=40
+  INNER=$(( WIDTH - 4 ))
+  host=$(hostname 2>/dev/null || uname -n); host=${host%%.*}
+
+  for name in "${SESSIONS[@]}"; do (( ${#name} > namew )) && namew=${#name}; done
+  (( namew > INNER - 34 )) && namew=$(( INNER - 34 ))
+
+  OUT="$ESC[H"$'\n'
+  # top border:  ╭─ olluter ───────── host ─╮
+  title=" olluter "; right=" $host "
+  local fill=$(( WIDTH - 2 - 1 - ${#title} - ${#right} - 1 ))
+  (( fill < 1 )) && { right=""; fill=$(( WIDTH - 2 - 1 - ${#title} - 1 )); }
+  OUT+="  $FAINT$TL$HZ$RST$ACC$BOLD$title$RST$FAINT$(repeat "$HZ" "$fill")$RST$DIM$right$RST$FAINT$HZ$TR$RST$ESC[K"$'\n'
+  box_line "" ""
+
+  if (( n == 0 )); then
+    box_line "  No sessions are running yet." "  ${BOLD}No sessions are running yet.$RST"
+    box_line "" ""
+    box_line "  Press n to start your first one." "  ${DIM}Press ${RST}${ACC}${BOLD}n${RST}${DIM} to start your first one.$RST"
+  else
+    for i in "${!SESSIONS[@]}"; do
+      name=${SESSIONS[$i]}
+      (( ${#name} > namew )) && name="${name:0:namew-1}~"
+      wins="${S_WINS[$i]} window$([[ ${S_WINS[$i]} == 1 ]] || echo s)"
+      age=$(ago "${S_CREATED[$i]}")
+      att=""; [[ ${S_ATT[$i]} != 0 ]] && att="$DOT in use"
+      plain=$(printf "%s %2d  %-*s  %-10s %s %-12s %s" " " $((i + 1)) "$namew" "$name" "$wins" "$SEP" "$age" "$att")
+      if (( i == SELECTED )); then
+        local p=$(( INNER - ${#plain} )); (( p < 0 )) && p=0
+        local body
+        body=$(printf "%s %2d  %-*s  %-10s %s %-12s " "$PTR" $((i + 1)) "$namew" "$name" "$wins" "$SEP" "$age")
+        fancy="$SEL$BOLD$body${att:+$att}$(repeat ' ' "$p")$RST"
+        OUT+="  $FAINT$VT$RST $fancy $FAINT$VT$RST$ESC[K"$'\n'
+      else
+        fancy=$(printf "  $BOLD%2d$RST  %-*s  $DIM%-10s %s %-12s$RST " $((i + 1)) "$namew" "$name" "$wins" "$SEP" "$age")
+        [[ -n $att ]] && fancy+="$OK$att$RST"
+        box_line "$plain" "$fancy"
+      fi
+    done
+  fi
+
+  box_line "" ""
+  OUT+="  $FAINT$BL$(repeat "$HZ" $(( WIDTH - 2 )))$BR$RST$ESC[K"$'\n'
+
+  # hints
+  if (( n > 0 )); then
+    OUT+="   $DIM$UPDN or number$RST choose   $DIM$ENT$RST select   ${DIM}n$RST new   ${DIM}r$RST refresh   ${DIM}ctrl-x$RST quit$ESC[K"$'\n'
+  else
+    OUT+="   ${DIM}n$RST new session   ${DIM}r$RST refresh   ${DIM}ctrl-x$RST quit$ESC[K"$'\n'
+  fi
+  OUT+="$ESC[K"$'\n'
+
+  # bottom panel
+  case "$MODE" in
+    list)
+      if [[ -n $TYPED ]]; then
+        OUT+="   ${DIM}Session number:$RST $BOLD$TYPED$RST${ACC}_$RST  ${DIM}(Enter to select)$RST$ESC[K"$'\n'
+      elif [[ -n $FLASH ]]; then
+        OUT+="   $FLASH$ESC[K"$'\n'
+      fi ;;
+    action)
+      local sname=${SESSIONS[$SELECTED]} b0="$BTN" b1="$BTN" b2="$BTN"
+      case $ACTION in 0) b0="$BTN_ON" ;; 1) b1="$BTN_BAD" ;; 2) b2="$BTN_ON" ;; esac
+      OUT+="   What do you want to do with $ACC$BOLD$sname$RST?$ESC[K"$'\n'
+      OUT+="$ESC[K"$'\n'
+      OUT+="   $b0  Open  $RST   $b1  Close  $RST   $b2  Back  $RST$ESC[K"$'\n'
+      OUT+="$ESC[K"$'\n'
+      OUT+="   $DIM$LR move   $ENT choose   or press o / c / b$RST$ESC[K"$'\n' ;;
+    confirm)
+      local sname=${SESSIONS[$SELECTED]}
+      OUT+="   $BAD${BOLD}Close \"$sname\"?$RST Everything running inside it will stop.$ESC[K"$'\n'
+      OUT+="$ESC[K"$'\n'
+      OUT+="   $BTN_BAD  y  Yes, close it  $RST   $BTN  any other key: cancel  $RST$ESC[K"$'\n' ;;
+  esac
+  OUT+="$ESC[J"
+  printf '%s' "$OUT"
+  NEED_DRAW=0
+}
+
+# ====================================================================
+#  actions
+# ====================================================================
+open_session() {
+  local name=$1
+  screen_off
+  clear
+  printf '%s\n' "Opening \"$name\"...   To come back here: press Ctrl-b, let go, then press d."
+  sleep 0.7
+  tmux attach-session -t "=$name"
+  screen_on
+  load_sessions
+  if tmux has-session -t "=$name" 2>/dev/null; then
+    select_name "$name"
+    FLASH="$OK$CHECK$RST Back from $BOLD$name$RST. It's still running."
+  else
+    clamp_selection
+    FLASH="$DIM\"$name\" has ended.$RST"
+  fi
+}
+
+close_session() {
+  local name=$1
+  if tmux kill-session -t "=$name" 2>/dev/null; then
+    FLASH="$OK$CHECK$RST Closed $BOLD$name$RST."
+  else
+    FLASH="${WARN}Couldn't close \"$name\" (it may already be gone).$RST"
+  fi
+  load_sessions; clamp_selection
+}
+
+new_session() {
+  local name out
+  printf '%s' "$ESC[J   ${BOLD}New session$RST  ${DIM}name (Enter = automatic, Esc+Enter = cancel):$RST "
+  cursor_on
+  IFS= read -r name
+  cursor_off
+  [[ $name == *"$ESC"* ]] && return
+  name=${name//[.:]/-}     # tmux doesn't allow . or : in names
+  local args=(new-session -d -P -F '#{session_name}')
+  [[ -n $name ]] && args+=(-s "$name")
+  if [[ -n $name ]] && tmux has-session -t "=$name" 2>/dev/null; then
+    FLASH="${WARN}A session called \"$name\" already exists.$RST"; return
+  fi
+  if ! out=$(tmux "${args[@]}" 2>&1); then
+    FLASH="${BAD}Couldn't create the session: $out$RST"; return
+  fi
+  load_sessions; select_name "$out"
+  MODE=action; ACTION=0
+  FLASH=""
+}
+
+# ====================================================================
+#  main loop
+# ====================================================================
+main() {
+  screen_on
+  load_sessions
+  local before
+  while true; do
+    (( NEED_DRAW )) && draw
+    if ! read_key "$REFRESH_SECONDS"; then
+      # idle: refresh the list if anything changed
+      if [[ $MODE == list && -z $TYPED ]]; then
+        local selname=${SESSIONS[$SELECTED]:-}
+        before=$SNAPSHOT; load_sessions
+        if [[ $SNAPSHOT != "$before" ]]; then
+          [[ -n $selname ]] && select_name "$selname"; clamp_selection; NEED_DRAW=1
+        fi
+      fi
+      continue
+    fi
+    NEED_DRAW=1
+    [[ $KEY == CTRL_X ]] && quit
+    local n=${#SESSIONS[@]}
+
+    case "$MODE" in
+      list)
+        FLASH=""
+        case "$KEY" in
+          UP|k)   TYPED=""; (( n )) && SELECTED=$(( (SELECTED - 1 + n) % n )) ;;
+          DOWN|j) TYPED=""; (( n )) && SELECTED=$(( (SELECTED + 1) % n )) ;;
+          [0-9])
+            local try="$TYPED$KEY"
+            if (( 10#$try >= 1 && 10#$try <= n )); then TYPED=$try
+            elif (( 10#$KEY >= 1 && 10#$KEY <= n )); then TYPED=$KEY
+            else TYPED=""; FLASH="${WARN}There's no session number $try.$RST"
+            fi
+            [[ -n $TYPED ]] && SELECTED=$(( 10#$TYPED - 1 )) ;;
+          BACKSPACE)
+            TYPED=${TYPED%?}; [[ -n $TYPED ]] && SELECTED=$(( 10#$TYPED - 1 )) ;;
+          ENTER)
+            TYPED=""; (( n )) && { MODE=action; ACTION=0; } ;;
+          n|N) TYPED=""; draw; new_session; NEED_DRAW=1 ;;
+          r|R) TYPED=""; load_sessions; clamp_selection ;;
+          q|Q) quit ;;
+          ESC) TYPED="" ;;
+        esac ;;
+      action)
+        case "$KEY" in
+          LEFT|h|UP)            ACTION=$(( (ACTION + 2) % 3 )) ;;
+          RIGHT|l|TAB|DOWN)     ACTION=$(( (ACTION + 1) % 3 )) ;;
+          o|O) ACTION=0; KEY=ENTER ;;
+          c|C) ACTION=1; KEY=ENTER ;;
+          b|B|ESC|q) MODE=list ;;
+        esac
+        if [[ $MODE == action && $KEY == ENTER ]]; then
+          local name=${SESSIONS[$SELECTED]}
+          if ! tmux has-session -t "=$name" 2>/dev/null; then
+            MODE=list; load_sessions; clamp_selection
+            FLASH="${WARN}\"$name\" isn't running anymore.$RST"
+          else
+            case $ACTION in
+              0) MODE=list; open_session "$name" ;;
+              1) MODE=confirm ;;
+              2) MODE=list ;;
+            esac
+          fi
+        fi ;;
+      confirm)
+        local name=${SESSIONS[$SELECTED]}
+        MODE=list
+        if [[ $KEY == [yY] ]]; then close_session "$name"
+        else FLASH="${DIM}Cancelled. Nothing was closed.$RST"
+        fi ;;
+    esac
+  done
+}
+
+main
