@@ -106,7 +106,7 @@ bash install.sh            # or: bash install.sh --user
 olluter --version
 ```
 
-You should see `olluter 1.1.0`.
+You should see `olluter 1.2.0`.
 
 If you see **"command not found"**, close the terminal, open a new one, and try again. (When you install with `--user`, the installer adds olluter to your settings, and a new terminal picks that up.)
 
@@ -153,7 +153,19 @@ You're back on the olluter list, and it says *"Back from backup. It's still runn
 
 1. Highlight it (arrows or number) and press **Enter**.
 2. Press **→** to highlight **Close** and press **Enter**. (Or just press **c**.)
-3. olluter asks *"Close ...? Everything running inside it will stop."* Press **y** to confirm, or any other key to cancel.
+3. olluter asks *"Close ...? Everything running inside it will stop."* with **Yes, close it** highlighted. Press **Enter** (or **y**) to close it. To cancel, press **Esc** or **n**.
+4. You'll see *"✓ Closed ... Its slot stays free."*
+
+### Session numbers stay put
+
+Every session keeps its number (its *slot*) for as long as it runs. If you close session **1**, slot 1 is shown as **(free)** and session **2** is still number **2**.
+
+- A new session (**n**) takes the **first free slot**, so it would go into slot 1.
+- Want a new session in a specific free slot? Type that number and press **Enter**.
+- Want the numbers neat again? Press **s** (*renumber*). Everyone moves up to fill the gaps (1, 2, 3...), in the same order.
+- Prefer counting from 0? Start olluter with `OLLUTER_FIRST_SLOT=0 olluter`. (To make it permanent, add `export OLLUTER_FIRST_SLOT=0` to your `~/.bashrc`.)
+
+The numbers are saved inside tmux itself, so they stay the same if you quit and reopen olluter, and everyone on the same account sees the same numbers.
 
 ### Leave olluter
 
@@ -168,8 +180,9 @@ Press **Ctrl-x** on the list (or **q**). Your sessions keep running. Type `ollut
 | Press | What happens |
 |---|---|
 | **↑ ↓** (or a **number**) | move the highlight |
-| **Enter** | select the highlighted session |
-| **n** | start a new session |
+| **Enter** | select the highlighted session (on a free slot: start a new session there) |
+| **n** | start a new session (it takes the first free slot) |
+| **s** | renumber: close the gaps left by closed sessions |
 | **r** | refresh the list (it also refreshes by itself every few seconds) |
 | **Ctrl-x** or **q** | leave olluter |
 
@@ -179,7 +192,7 @@ Press **Ctrl-x** on the list (or **q**). Your sessions keep running. Type `ollut
 |---|---|
 | **← →** then **Enter** | pick Open, Close or Back |
 | **o** | **Open**: go into the session |
-| **c** | **Close**: end the session (asks you to press **y** first) |
+| **c** | **Close**: end the session (asks you to confirm with **Enter** or **y** first) |
 | **b** or **Esc** | **Back** to the list |
 
 **Inside a session**
@@ -213,6 +226,9 @@ You started olluter from inside a session. Press **Ctrl-b** then **d** to step o
 
 **"olluter needs tmux"**
 Run `olluter --install-tmux`, or install tmux by hand using the table in [What you need](#2-what-you-need).
+
+**I closed a session but it's still in the list**
+Look at the message under the list. If olluter couldn't close it, it says so and shows tmux's own reason. A session can also come back if another program restarts it automatically (some servers do this for important services).
 
 **Weird symbols instead of lines and arrows**
 Your terminal isn't set to UTF-8. olluter normally notices this and switches to plain `+ - |` characters. If it doesn't, run `export LANG=C.UTF-8` before `olluter`.
