@@ -2,16 +2,15 @@
 
 **olluter** is a simple menu for your terminal sessions.
 
-Type `olluter` and you get a numbered list of every session running on the computer.
-Pick one with the arrow keys (or type its number), then choose **Open** or **Close**. That's it.
+Type `olluter` and you get a dashboard of every session running on the computer. Pick one with the arrow keys (or type its number) and its **details and your own note appear on the right**. Then press **Enter** to **Open**, **Rename**, **Edit note** or **Close** it.
 
 Behind the scenes it uses a tool called *tmux*, but you don't need to know anything about tmux to use olluter.
 
-![Choosing what to do with a session](screenshots/2-open-or-close.png)
+![The olluter dashboard: sessions on the left, details and note on the right, all keys at the bottom](screenshots/1-dashboard.png)
 
-| The session list | Closing asks first | Inside a session |
+| Pick what to do | Write a note | Every key, any time (`?`) |
 |---|---|---|
-| ![list](screenshots/1-session-list.png) | ![confirm](screenshots/3-close-confirm.png) | ![inside](screenshots/4-inside-session.png) |
+| ![actions](screenshots/2-actions-menu.png) | ![note](screenshots/3-edit-note.png) | ![help](screenshots/4-help.png) |
 
 ---
 
@@ -21,9 +20,10 @@ Behind the scenes it uses a tool called *tmux*, but you don't need to know anyth
 2. [What you need](#2-what-you-need)
 3. [Install](#3-install)
 4. [Use it, step by step](#4-use-it-step-by-step)
-5. [All the keys](#5-all-the-keys)
-6. [Update or uninstall](#6-update-or-uninstall)
-7. [Troubleshooting](#7-troubleshooting)
+5. [Windows: more than one screen inside a session](#5-windows-more-than-one-screen-inside-a-session)
+6. [All the keys](#6-all-the-keys)
+7. [Update or uninstall](#7-update-or-uninstall)
+8. [Troubleshooting](#8-troubleshooting)
 
 ---
 
@@ -106,7 +106,7 @@ bash install.sh            # or: bash install.sh --user
 olluter --version
 ```
 
-You should see `olluter 1.2.0`.
+You should see `olluter 1.3.0`.
 
 If you see **"command not found"**, close the terminal, open a new one, and try again. (When you install with `--user`, the installer adds olluter to your settings, and a new terminal picks that up.)
 
@@ -126,13 +126,16 @@ olluter --install-tmux
 olluter
 ```
 
-You'll see the list of live sessions inside a box, with the first one highlighted. If there are none, you'll see *"No sessions are running yet."*
+You'll see the dashboard. On the **left** is the list of live sessions, with the first one highlighted. On the **right** are that session's details and its note. At the **bottom** is a box with every key, grouped by what it does. If there are no sessions yet, you'll see a short welcome instead.
+
+On a narrow screen the note panel moves **below** the list, and on a very small one the key box shrinks to a single line. Press **?** for the full list of keys at any time.
 
 ### Make your first session
 
 1. Press **n**.
 2. Type a name, like `backup`, and press **Enter**. (Or just press Enter and olluter picks a name.)
-3. The **Open / Close / Back** buttons appear with **Open** highlighted. Press **Enter** to open it.
+3. olluter asks *"Add a note? (optional)"*. Type a reminder of what the session is for and press **Enter**, or press **Enter** to skip.
+4. The **Open / Rename / Edit note / Close / Back** buttons appear with **Open** highlighted. Press **Enter** to open it.
 
 You're now inside the session. It looks like a normal terminal with a green bar at the bottom. Run whatever you like there.
 
@@ -146,14 +149,30 @@ You're back on the olluter list, and it says *"Back from backup. It's still runn
 
 ### Open a session again
 
-1. Move the highlight to it with the **↑ ↓ arrow keys** (or type its **number**, like `2`), and press **Enter**.
-2. **Open** is already highlighted, so press **Enter** again. (Or press **o**.)
+1. Move the highlight to it with the **↑ ↓ arrow keys** (or type its **number**, like `2`).
+2. Press **o** to go straight in. (Or press **Enter** for the buttons, then **Enter** again on **Open**.)
+
+### Add or change a note
+
+A note is a short reminder that stays with the session, for example *"Customer demo, restart with ./run.sh"*.
+
+1. Highlight the session. **Its note shows on the right straight away**, with no need to open anything.
+2. Press **e** (*edit note*). The current note is shown, ready to change.
+3. Type, then press **Enter** to save. Press **Esc** to cancel. Erase everything and press **Enter** to remove the note.
+
+Notes can be added at any time, even long after the session started. A **✎** next to a session in the list means it has a note. A note is one paragraph (up to about 400 characters); long notes wrap in the panel.
+
+The note is saved inside tmux with the session, so it's still there after you quit olluter and open it again, and it disappears when the session is closed.
+
+### Rename a session
+
+Highlight it and press **r** (*rename*). The current name is shown; change it and press **Enter** (**Esc** cancels). The session keeps its slot number and its note, and everything running inside it keeps running. Names can't contain `.` or `:` (olluter swaps them for `-`).
 
 ### Close a session for good
 
-1. Highlight it (arrows or number) and press **Enter**.
-2. Press **→** to highlight **Close** and press **Enter**. (Or just press **c**.)
-3. olluter asks *"Close ...? Everything running inside it will stop."* with **Yes, close it** highlighted. Press **Enter** (or **y**) to close it. To cancel, press **Esc** or **n**.
+1. Highlight it (arrows or number) and press **c**. (Or press **Enter**, move to **Close** with the arrow keys, and press **Enter**.)
+2. olluter asks you to confirm.
+3. *"Close ...? Everything running inside it will stop."* has **Yes, close it** highlighted. Press **Enter** (or **y**) to close it. To cancel, press **Esc** or **n**.
 4. You'll see *"✓ Closed ... Its slot stays free."*
 
 ### Session numbers stay put
@@ -173,38 +192,82 @@ Press **Ctrl-x** on the list (or **q**). Your sessions keep running. Type `ollut
 
 ---
 
-## 5. All the keys
+## 5. Windows: more than one screen inside a session
 
-**On the list**
+A **session** is like a browser window, and **windows** are like its tabs. Each window is its own full-screen terminal, so one session can hold several things that belong together. For example, a *web-store* session could have a window running the server, one with a text editor, and one showing the logs.
+
+![Inside a session with three windows: the green bar at the bottom lists them](screenshots/5-inside-windows.png)
+
+**Where you see them**
+- In olluter, the details panel lists the session's windows (the **◂** marks the one you land in when you open it), and the list shows the count (*3 win*).
+- Inside a session, the green bar at the bottom lists them, like `0:server  1:editor*  2:logs`. The one with the `*` is the one you're looking at.
+
+**How they're created and managed.** olluter never creates windows itself. You do it from inside a session, with tmux's own keys. Every one starts with **Ctrl-b** (hold Ctrl, tap b, let go), then one more key:
+
+| Press Ctrl-b, then | What happens |
+|---|---|
+| **c** | **c**reate a new window |
+| **n** / **p** | go to the **n**ext / **p**revious window |
+| **0** to **9** | jump straight to that window number |
+| **w** | show a list of windows to pick from |
+| **,** | rename the current window |
+| **&** | close the current window (asks first) |
+| **d** | **d**etach: go back to olluter (every window keeps running) |
+
+Typing `exit` in a window closes that window, and closing the last window ends the session.
+
+**Getting back to a window later.** When you detach and later open the session again, you land in the window you were last looking at. Open it, then use **Ctrl-b n**, **Ctrl-b p**, or **Ctrl-b w** to move around.
+
+---
+
+## 6. All the keys
+
+Press **?** in olluter to see this list on screen.
+
+**On the dashboard**
 
 | Press | What happens |
 |---|---|
-| **↑ ↓** (or a **number**) | move the highlight |
-| **Enter** | select the highlighted session (on a free slot: start a new session there) |
-| **n** | start a new session (it takes the first free slot) |
-| **s** | renumber: close the gaps left by closed sessions |
-| **r** | refresh the list (it also refreshes by itself every few seconds) |
-| **Ctrl-x** or **q** | leave olluter |
+| **↑ ↓** or a **number** | move the highlight. The details and note on the right follow it. |
+| **Enter** | actions menu: **Open**, **Rename**, **Edit note**, **Close**, **Back** (on a free slot: start a new session there) |
+| **o** | **open** the highlighted session |
+| **r** | **rename** it |
+| **e** | **edit** its note |
+| **c** | **close** it (asks first) |
+| **n** | start a **new** session (name, then optional note) in the first free slot |
+| **s** | re**s**lot: renumber to close the gaps left by closed sessions |
+| **?** | show all keys and tips |
+| **Ctrl-x** or **q** | leave olluter (your sessions keep running) |
 
-**After choosing a session**
+The list refreshes by itself every few seconds.
+
+**In the actions menu**
 
 | Press | What happens |
 |---|---|
-| **← →** then **Enter** | pick Open, Close or Back |
-| **o** | **Open**: go into the session |
-| **c** | **Close**: end the session (asks you to confirm with **Enter** or **y** first) |
-| **b** or **Esc** | **Back** to the list |
+| **← →** then **Enter** | pick a button |
+| **o r e c** | open, rename, edit note, close, straight away |
+| **b** or **Esc** | back to the list |
+
+**While typing a name or note**
+
+| Press | What happens |
+|---|---|
+| **Enter** | save |
+| **Esc** or **Ctrl-c** | cancel |
+| **Backspace** / **Ctrl-u** | delete a character / clear the whole line |
 
 **Inside a session**
 
 | Press | What happens |
 |---|---|
-| **Ctrl-b**, then **d** | go back to the olluter list; the session keeps running |
-| type `exit` and press Enter | ends the session completely and takes you back to the list |
+| **Ctrl-b**, then **d** | go back to the olluter dashboard; the session keeps running |
+| **Ctrl-b**, then **c**, **n**, **p**, **w** | new window, next, previous, window list (see section 5) |
+| type `exit` and press Enter | ends that window (the last one ends the session) |
 
 ---
 
-## 6. Update or uninstall
+## 7. Update or uninstall
 
 **Update:** run the install command from step 3 again. It replaces the old version.
 
@@ -219,7 +282,7 @@ Uninstalling olluter doesn't touch your sessions or tmux. (If you used `--user`,
 
 ---
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 **"You are already inside a tmux session"**
 You started olluter from inside a session. Press **Ctrl-b** then **d** to step out, then type `olluter` again.
@@ -232,6 +295,9 @@ Look at the message under the list. If olluter couldn't close it, it says so and
 
 **Weird symbols instead of lines and arrows**
 Your terminal isn't set to UTF-8. olluter normally notices this and switches to plain `+ - |` characters. If it doesn't, run `export LANG=C.UTF-8` before `olluter`.
+
+**The `r` key doesn't refresh any more**
+`r` now means **rename**. The list refreshes by itself every few seconds.
 
 **"● in use" next to a session**
 Another person, or another terminal window of yours, is looking at that session right now. You can still open it; you'll both see and type on the same screen.
@@ -249,4 +315,4 @@ olluter refreshes every few seconds while you're not pressing keys, so new sessi
 
 ## For the curious
 
-olluter is a single bash script. It runs `tmux list-sessions`, `tmux attach-session`, `tmux new-session` and `tmux kill-session` for you. Set `OLLUTER_REFRESH=10` to refresh the list every 10 seconds instead of 3, and `NO_COLOR=1` to turn off colors.
+olluter is a single bash script. It runs `tmux list-sessions`, `tmux attach-session`, `tmux new-session` and `tmux kill-session` for you. Slot numbers and notes are stored as tmux user options (`@olluter_slot` and `@olluter_note`) on each session, so there is no separate file or database to look after. Set `OLLUTER_REFRESH=10` to refresh the list every 10 seconds instead of 3, `OLLUTER_FIRST_SLOT=0` to count from 0, and `NO_COLOR=1` to turn off colors.

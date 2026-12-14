@@ -10,7 +10,7 @@
 # then Open / Close / Back. Inside a session press Ctrl-b then d to come back.
 # Ctrl-x leaves olluter.
 
-OLLUTER_VERSION="1.2.0"
+OLLUTER_VERSION="1.3.0"
 REFRESH_SECONDS="${OLLUTER_REFRESH:-3}"
 FIRST_SLOT="${OLLUTER_FIRST_SLOT:-1}"     # set to 0 to number sessions from 0
 [[ $FIRST_SLOT =~ ^[0-9]+$ ]] || FIRST_SLOT=1
@@ -95,22 +95,20 @@ Usage:
   olluter                  open the menu
   olluter --install-tmux   install tmux (add -y to skip the question)
 
-On the list:
-  Up/Down or a number      choose a session
-  Enter                    select it (on a free slot: start a new session there)
-  n                        start a new session (takes the first free slot)
-  s                        renumber: close the gaps left by closed sessions
-  r                        refresh
+Inside olluter, press ? to see every key. The short version:
+  Up/Down or a number      choose a session (its note shows on the right)
+  Enter                    actions menu: Open, Rename, Edit note, Close
+  o r e c                  open / rename / edit note / close, right away
+  n                        new session (asks for a name and an optional note)
+  s                        renumber slots (close the gaps left by closed sessions)
   Ctrl-x or q              leave olluter
 
 Slots: each session keeps its number. Closing session 1 leaves slot 1 free,
 so session 2 stays number 2. Set OLLUTER_FIRST_SLOT=0 to count from 0.
 
-After selecting:
-  Left/Right + Enter, or o / c / b   Open, Close or Back
-
 Inside a session:
-  Ctrl-b then d            come back to the list (the session keeps running)
+  Ctrl-b then d            come back to olluter (the session keeps running)
+  Ctrl-b then c            new window       Ctrl-b then n / p   next / previous window
 EOF
 }
 
@@ -174,10 +172,10 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
 esac
 if (( UTF )); then
   TL="╭"; TR="╮"; BL="╰"; BR="╯"; HZ="─"; VT="│"; PTR="❯"; DOT="●"; SEP="·"
-  UPDN="↑↓"; LR="←→"; ENT="⏎"; CHECK="✓"
+  UPDN="↑↓"; LR="←→"; ENT="⏎"; CHECK="✓"; NOTE_ICON="✎"; ELL="…"; MARK="◂"; UP="↑"; DOWN="↓"
 else
   TL="+"; TR="+"; BL="+"; BR="+"; HZ="-"; VT="|"; PTR=">"; DOT="*"; SEP="-"
-  UPDN="up/down"; LR="left/right"; ENT="Enter"; CHECK="ok"
+  UPDN="up/down"; LR="left/right"; ENT="Enter"; CHECK="ok"; NOTE_ICON="+"; ELL="~"; MARK="<"; UP="^"; DOWN="v"
 fi
 
 # bash 3 (macOS default) only accepts whole seconds for read -t
@@ -229,24 +227,32 @@ read_key() {
 # Every session keeps a fixed "slot" number, stored inside tmux itself as the
 # session option @olluter_slot. When a session is closed its slot stays empty,
 # and new sessions take the first free slot. "s" squeezes them back to 1, 2, 3...
-SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=()
+SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=(); S_NOTE=()
 SLOT_OF=()     # session index -> slot number
 ROW_AT=()      # slot number   -> session index (sparse)
 MAXSLOT=0
 
-save_slot() {  # name slot
-  tmux set-option -q -t "=$1:" @olluter_slot "$2" 2>/dev/null ||
-    tmux set-option -q -t "=$1" @olluter_slot "$2" 2>/dev/null
+set_opt() {  # session key value   (an empty value removes the option)
+  local n=$1 k=$2 v=$3
+  if [[ -z $v ]]; then
+    tmux set-option -q -u -t "=$n:" "$k" 2>/dev/null || tmux set-option -q -u -t "=$n" "$k" 2>/dev/null
+  else
+    tmux set-option -q -t "=$n:" "$k" "$v" 2>/dev/null || tmux set-option -q -t "=$n" "$k" "$v" 2>/dev/null
+  fi
 }
+get_opt() {  # session key
+  tmux show-options -qv -t "=$1:" "$2" 2>/dev/null || tmux show-options -qv -t "=$1" "$2" 2>/dev/null
+}
+save_slot() { set_opt "$1" @olluter_slot "$2"; }
 
 load_sessions() {
-  SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=(); SLOT_OF=(); ROW_AT=()
-  local created wins att slot name i raw=() pending=()
+  SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=(); S_NOTE=(); SLOT_OF=(); ROW_AT=()
+  local created wins att slot hasnote name i raw=() pending=()
   # tmux prints tabs as "_", so "|" is the separator; the name is last.
-  while IFS='|' read -r created wins att slot name; do
+  while IFS='|' read -r created wins att slot hasnote name; do
     [[ -z "$name" ]] && continue
-    SESSIONS+=("$name"); S_CREATED+=("$created"); S_WINS+=("$wins"); S_ATT+=("$att"); raw+=("$slot")
-  done < <(tmux list-sessions -F '#{session_created}|#{session_windows}|#{session_attached}|#{@olluter_slot}|#{session_name}' 2>/dev/null | sort -n)
+    SESSIONS+=("$name"); S_CREATED+=("$created"); S_WINS+=("$wins"); S_ATT+=("$att"); S_NOTE+=("$hasnote"); raw+=("$slot")
+  done < <(tmux list-sessions -F '#{session_created}|#{session_windows}|#{session_attached}|#{@olluter_slot}|#{?#{@olluter_note},1,0}|#{session_name}' 2>/dev/null | sort -n)
 
   # keep the slots sessions already have (if two claim the same one, the older wins)
   for i in "${!SESSIONS[@]}"; do
@@ -266,7 +272,7 @@ load_sessions() {
   done
   MAXSLOT=$(( FIRST_SLOT - 1 ))
   for slot in "${!ROW_AT[@]}"; do (( slot > MAXSLOT )) && MAXSLOT=$slot; done
-  SNAPSHOT="${SESSIONS[*]}|${S_WINS[*]}|${S_ATT[*]}|${SLOT_OF[*]}"
+  SNAPSHOT="${SESSIONS[*]}|${S_WINS[*]}|${S_ATT[*]}|${S_NOTE[*]}|${SLOT_OF[*]}"
 }
 
 renumber() {  # squeeze slots back to FIRST_SLOT, FIRST_SLOT+1, ... keeping the order
@@ -318,119 +324,463 @@ clamp_selection() {  # make sure the highlight is on a real session
 }
 
 # ====================================================================
-#  drawing
+#  state
 # ====================================================================
-MODE=list          # list | action | confirm
+MODE=list          # list | action | confirm | prompt | help
+SELECTED=0
+ACTION=0           # 0 Open, 1 Rename, 2 Edit note, 3 Close, 4 Back
+ACTION_COUNT=5
 TARGET=""          # name of the session the action/confirm screen is about
 CONFIRM=0          # 0 = "Yes, close it" highlighted, 1 = "Cancel"
-SELECTED=0
-ACTION=0           # 0 open, 1 close, 2 back
 TYPED=""
 FLASH=""
+LIST_TOP=0         # first visible slot row (the list scrolls)
+LIST_MORE=""
+PROMPT_TITLE=""; PROMPT_HELP=""
 
-box_line() {  # $1 = visible text, $2 = same text with colours; pads to width
-  local pad=$(( INNER - ${#1} ))
-  (( pad < 0 )) && pad=0
-  OUT+="  $FAINT$VT$RST $2$(repeat ' ' "$pad") $FAINT$VT$RST$ESC[K"$'\n'
+# ====================================================================
+#  text helpers
+# ====================================================================
+padr() {  # padr "text" width  -> REPLY  (pads with spaces; counts characters, not bytes)
+  local t=$1 n=$(( $2 - ${#1} ))
+  (( n > 0 )) && t+=$(repeat ' ' "$n")
+  REPLY=$t
+}
+
+trunc() {  # trunc "text" width  -> REPLY
+  local t=$1 w=$2
+  if (( ${#t} > w )); then
+    (( w < 2 )) && { REPLY=${t:0:w}; return; }
+    REPLY="${t:0:w-1}$ELL"
+  else
+    REPLY=$t
+  fi
+}
+
+wrap_text() {  # wrap_text "text" width  -> WRAP[]
+  WRAP=()
+  local text=$1 width=$2 line="" word words
+  (( width < 8 )) && width=8
+  read -ra words <<<"$text"
+  for word in ${words[@]+"${words[@]}"}; do
+    while (( ${#word} > width )); do      # a very long word gets split
+      [[ -n $line ]] && { WRAP+=("$line"); line=""; }
+      WRAP+=("${word:0:width}"); word=${word:width}
+    done
+    if [[ -z $line ]]; then line=$word
+    elif (( ${#line} + 1 + ${#word} <= width )); then line+=" $word"
+    else WRAP+=("$line"); line=$word
+    fi
+  done
+  [[ -n $line ]] && WRAP+=("$line")
+}
+
+# ====================================================================
+#  boxes
+# ====================================================================
+top_border() {  # width title [right]  -> REPLY
+  local w=$1 t=" $2 " r=${3:+ $3 } fill
+  fill=$(( w - 4 - ${#t} - ${#r} ))
+  if (( fill < 1 )); then r=""; fill=$(( w - 4 - ${#t} )); fi
+  (( fill < 0 )) && fill=0
+  REPLY="$FAINT$TL$HZ$RST$ACC$BOLD$t$RST$FAINT$(repeat "$HZ" "$fill")$RST$DIM$r$RST$FAINT$HZ$TR$RST"
+}
+bottom_border() {  # width [label]  -> REPLY
+  local w=$1 l=${2:+ $2 } fill
+  if [[ -n $l ]]; then
+    fill=$(( w - 4 - ${#l} )); (( fill < 0 )) && fill=0
+    REPLY="$FAINT$BL$HZ$RST$DIM$l$RST$FAINT$(repeat "$HZ" "$fill")$HZ$BR$RST"
+  else
+    REPLY="$FAINT$BL$(repeat "$HZ" $(( w - 2 )))$BR$RST"
+  fi
+}
+box_row() {  # visible-text coloured-text inner-width  -> REPLY
+  local pad=$(( $3 - ${#1} )); (( pad < 0 )) && pad=0
+  REPLY="$FAINT$VT$RST $2$(repeat ' ' "$pad") $FAINT$VT$RST"
+}
+
+LROWS=0; RROWS=0; KROWS=0
+ladd() { LVIS[LROWS]=$1; LFAN[LROWS]=$2; LROWS=$(( LROWS + 1 )); }
+radd() { RVIS[RROWS]=$1; RFAN[RROWS]=$2; RROWS=$(( RROWS + 1 )); }
+kadd() { KVIS[KROWS]=$1; KFAN[KROWS]=$2; KROWS=$(( KROWS + 1 )); }
+
+# ====================================================================
+#  left panel: the session list
+# ====================================================================
+build_list_panel() {  # needs INNER_L and LH
+  LVIS=(); LFAN=(); LROWS=0; LIST_MORE=""
+  local n=${#SESSIONS[@]} namew=$(( INNER_L - 17 )) r slot i name wb ni ai vis fan hl row total last
+  (( namew < 6 )) && namew=6
+  if (( n == 0 )); then
+    ladd "No sessions yet." "${BOLD}No sessions yet.$RST"
+    ladd "" ""
+    ladd "Press n to create your first one." "${DIM}Press ${RST}${ACC}${BOLD}n${RST}${DIM} to create your first one.$RST"
+    return
+  fi
+  total=$(( MAXSLOT - FIRST_SLOT + 1 ))
+  if [[ -n $TYPED ]]; then hl=$(( 10#$TYPED )); else hl=${SLOT_OF[$SELECTED]}; fi
+  row=$(( hl - FIRST_SLOT ))
+  (( row < LIST_TOP )) && LIST_TOP=$row
+  (( row >= LIST_TOP + LH )) && LIST_TOP=$(( row - LH + 1 ))
+  (( LIST_TOP > total - LH )) && LIST_TOP=$(( total - LH ))
+  (( LIST_TOP < 0 )) && LIST_TOP=0
+  last=$(( LIST_TOP + LH )); (( last > total )) && last=$total
+  for (( r = LIST_TOP; r < last; r++ )); do
+    slot=$(( FIRST_SLOT + r )); i=${ROW_AT[$slot]:-}
+    if [[ -z $i ]]; then                                  # a free slot, kept open on purpose
+      if (( slot == hl )); then
+        vis=$(printf '%s %2d  %s' "$PTR" "$slot" "(free)  Enter starts a session here")
+        trunc "$vis" "$INNER_L"; vis=$REPLY
+        vis=$vis$(repeat ' ' $(( INNER_L - ${#vis} )))
+        ladd "$vis" "$SEL$vis$RST"
+      else
+        vis=$(printf '  %2d  %s' "$slot" "(free)")
+        ladd "$vis" "$FAINT$vis$RST"
+      fi
+      continue
+    fi
+    name=${SESSIONS[$i]}; trunc "$name" "$namew"; padr "$REPLY" "$namew"; name=$REPLY
+    wb="${S_WINS[$i]} win"
+    ni=" "; [[ ${S_NOTE[$i]} == 1 ]] && ni=$NOTE_ICON
+    ai=" "; [[ ${S_ATT[$i]} != 0 ]] && ai=$DOT
+    if (( slot == hl )); then
+      vis=$(printf '%s %2d  %s %6s %s %s' "$PTR" "$slot" "$name" "$wb" "$ni" "$ai")
+      vis=$vis$(repeat ' ' $(( INNER_L - ${#vis} )))
+      ladd "$vis" "$SEL$BOLD$vis$RST"
+    else
+      vis=$(printf '  %2d  %s %6s %s %s' "$slot" "$name" "$wb" "$ni" "$ai")
+      fan=$(printf '  %s%2d%s  %s %s%6s%s %s%s%s %s%s%s' "$BOLD" "$slot" "$RST" "$name" "$DIM" "$wb" "$RST" "$ACC" "$ni" "$RST" "$OK" "$ai" "$RST")
+      ladd "$vis" "$fan"
+    fi
+  done
+  if (( LIST_TOP > 0 || last < total )); then
+    (( LIST_TOP > 0 )) && LIST_MORE="$UP $LIST_TOP more"
+    (( last < total )) && LIST_MORE="${LIST_MORE:+$LIST_MORE   }$DOWN $(( total - last )) more"
+  fi
+}
+
+# ====================================================================
+#  right panel: details and the editable note
+# ====================================================================
+build_detail_panel() {  # needs INNER_R, RH, COMPACT
+  RVIS=(); RFAN=(); RROWS=0
+  local n=${#SESSIONS[@]} i name w=$INNER_R t hl note meta wl wi wa wn shown=0 total_w wnames=""
+  if (( n == 0 )); then
+    radd "Welcome!" "${BOLD}${ACC}Welcome!$RST"
+    radd "" ""
+    wrap_text "A session is a terminal that keeps running in the background, even after you disconnect. Press n to start one. You can add a note to remember what it is for." "$w"
+    for t in ${WRAP[@]+"${WRAP[@]}"}; do radd "$t" "$DIM$t$RST"; done
+    return
+  fi
+  if [[ -n $TYPED ]]; then
+    hl=$(( 10#$TYPED ))
+    if [[ -z ${ROW_AT[$hl]:-} ]]; then
+      radd "Slot $hl is free" "${BOLD}Slot $hl is free$RST"
+      radd "" ""
+      wrap_text "Press Enter to start a new session in this slot." "$w"
+      for t in ${WRAP[@]+"${WRAP[@]}"}; do radd "$t" "$DIM$t$RST"; done
+      return
+    fi
+  fi
+  i=$SELECTED; name=${SESSIONS[$i]}
+  note=$(get_opt "$name" @olluter_note)
+
+  trunc "$name" "$w"
+  radd "$REPLY" "$ACC$BOLD$REPLY$RST"
+  meta="slot ${SLOT_OF[$i]}  $SEP  started $(ago "${S_CREATED[$i]}")"
+  trunc "$meta" "$w"; radd "$REPLY" "$DIM$REPLY$RST"
+  if [[ ${S_ATT[$i]} != 0 ]]; then
+    radd "$DOT in use right now" "$OK$DOT in use right now$RST"
+  else
+    radd "not attached" "${DIM}not attached$RST"
+  fi
+
+  wl=$(tmux list-windows -t "=$name" -F '#{window_index}|#{window_active}|#{window_name}' 2>/dev/null)
+  total_w=${S_WINS[$i]}
+  if (( COMPACT )); then
+    while IFS='|' read -r wi wa wn; do
+      [[ -z $wi ]] && continue
+      wnames+="${wnames:+  }$wi:$wn"
+    done <<<"$wl"
+    trunc "windows  $wnames" "$w"; radd "$REPLY" "$DIM$REPLY$RST"
+  else
+    radd "" ""
+    radd "Windows ($total_w)   $MARK opens here" "${BOLD}Windows${RST} ${DIM}($total_w)   $MARK opens here$RST"
+    while IFS='|' read -r wi wa wn; do
+      [[ -z $wi ]] && continue
+      if (( shown >= 5 )); then
+        radd "  + $(( total_w - shown )) more" "$DIM  + $(( total_w - shown )) more$RST"; break
+      fi
+      trunc "$wn" $(( w - 8 )); wn=$REPLY
+      if [[ $wa == 1 ]]; then radd "  $wi  $wn  $MARK" "  $DIM$wi$RST  $wn  $ACC$MARK$RST"
+      else radd "  $wi  $wn" "  $DIM$wi$RST  $wn"; fi
+      shown=$(( shown + 1 ))
+    done <<<"$wl"
+  fi
+
+  radd "" ""
+  radd "Note   (press e to edit)" "${BOLD}Note${RST}   ${DIM}(press ${RST}${ACC}e${RST}${DIM} to edit)$RST"
+  if [[ -z $note ]]; then
+    wrap_text "No note yet. Add one to remember what this session is for." "$w"
+    for t in ${WRAP[@]+"${WRAP[@]}"}; do radd "$t" "$DIM$t$RST"; done
+  else
+    wrap_text "$note" "$w"
+    for t in ${WRAP[@]+"${WRAP[@]}"}; do radd "$t" "$t"; done
+  fi
+  if (( RROWS > RH )); then      # too long for the panel: cut it and say so
+    RROWS=$RH
+    RVIS[RH-1]="$ELL (note continues, press e)"; RFAN[RH-1]="$DIM$ELL (note continues, press e)$RST"
+  fi
+}
+
+# ====================================================================
+#  the key legend. To add a feature: add a line to LEGEND (and a new
+#  group name to LEGEND_GROUPS if needed). Layout adapts by itself.
+# ====================================================================
+build_legend() {  # inner width -> KVIS/KFAN
+  KVIS=(); KFAN=(); KROWS=0
+  local inner=$1 gap=3
+  local LEGEND_GROUPS=("Navigate" "Selected session" "Manage")
+  local LEGEND=(
+    "Navigate|$UPDN|move"
+    "Navigate|1-9|jump to a slot"
+    "Navigate|$ENT|actions menu"
+    "Navigate|?|all keys and tips"
+    "Selected session|o|open"
+    "Selected session|r|rename"
+    "Selected session|e|edit note"
+    "Selected session|c|close"
+    "Manage|n|new session"
+    "Manage|s|renumber slots"
+    "Manage|ctrl-x|quit olluter"
+  )
+  local ng=${#LEGEND_GROUPS[@]} g e used need r maxr
+  local cellw=() keyw=() cnt=() entry gname k l idx
+  for (( g = 0; g < ng; g++ )); do
+    keyw[g]=0; cnt[g]=0; cellw[g]=${#LEGEND_GROUPS[$g]}
+    local lw=0
+    for entry in "${LEGEND[@]}"; do
+      IFS='|' read -r gname k l <<<"$entry"
+      [[ $gname == "${LEGEND_GROUPS[$g]}" ]] || continue
+      (( ${#k} > keyw[g] )) && keyw[g]=${#k}
+      (( ${#l} > lw )) && lw=${#l}
+      cnt[g]=$(( cnt[g] + 1 ))
+    done
+    (( keyw[g] + 2 + lw > cellw[g] )) && cellw[g]=$(( keyw[g] + 2 + lw ))
+  done
+  g=0
+  while (( g < ng )); do
+    used=0; e=$g
+    while (( e < ng )); do                 # as many groups side by side as fit
+      need=${cellw[$e]}; (( e > g )) && need=$(( need + gap ))
+      (( e > g && used + need > inner )) && break
+      used=$(( used + need )); e=$(( e + 1 ))
+    done
+    local hv="" hf="" band_max=0
+    for (( r = g; r < e; r++ )); do
+      (( cnt[r] > band_max )) && band_max=${cnt[r]}
+      padr "${LEGEND_GROUPS[$r]}" "$(( cellw[r] + gap ))"
+      hv+=$REPLY; hf+="$DIM$BOLD$REPLY$RST"
+    done
+    kadd "$hv" "$hf"
+    for (( maxr = 0; maxr < band_max; maxr++ )); do
+      local rv="" rf=""
+      for (( r = g; r < e; r++ )); do
+        local fk="" fl="" cv cf padn
+        idx=0
+        for entry in "${LEGEND[@]}"; do
+          IFS='|' read -r gname k l <<<"$entry"
+          [[ $gname == "${LEGEND_GROUPS[$r]}" ]] || continue
+          if (( idx == maxr )); then fk=$k; fl=$l; break; fi
+          idx=$(( idx + 1 ))
+        done
+        if [[ -n $fk ]]; then
+          padr "$fk" "${keyw[$r]}"
+          cv="$REPLY  $fl"; cf="$ACC$BOLD$REPLY$RST  $fl"
+        else cv=""; cf=""; fi
+        padn=$(( cellw[r] + gap - ${#cv} )); (( padn < 0 )) && padn=0
+        rv+="$cv$(repeat ' ' "$padn")"; rf+="$cf$(repeat ' ' "$padn")"
+      done
+      kadd "$rv" "$rf"
+    done
+    g=$e
+    (( g < ng )) && kadd "" ""
+  done
+}
+
+# ====================================================================
+#  drawing
+# ====================================================================
+draw_help() {
+  local o="$ESC[H$ESC[J"$'\n'
+  o+="  ${ACC}${BOLD}olluter $OLLUTER_VERSION$RST ${DIM}- all keys$RST"$'\n\n'
+  o+="  ${BOLD}On the list$RST"$'\n'
+  o+="    $UPDN or a number    choose a session. Its details and note show on the right."$'\n'
+  o+="    $ENT                 actions menu: Open, Rename, Edit note, Close."$'\n'
+  o+="    o r e c           do that straight away to the highlighted session."$'\n'
+  o+="    n                 new session (asks for a name, then an optional note)."$'\n'
+  o+="    s                 renumber slots, closing the gaps left by closed sessions."$'\n'
+  o+="    ctrl-x or q       leave olluter. Your sessions keep running."$'\n\n'
+  o+="  ${BOLD}Slots$RST"$'\n'
+  o+="    A session keeps its number until you renumber. Closed sessions leave a (free)"$'\n'
+  o+="    slot. Type a free slot's number and press Enter to start a session there."$'\n\n'
+  o+="  ${BOLD}Inside a session$RST  ${DIM}(every command starts with Ctrl-b: hold Ctrl, tap b, let go, then tap the key)$RST"$'\n'
+  o+="    d                 go back to olluter. The session keeps running."$'\n'
+  o+="    c                 create a new window in this session."$'\n'
+  o+="    n / p             next / previous window.      0 - 9   jump to that window."$'\n'
+  o+="    w                 pick a window from a list.   ,       rename this window."$'\n'
+  o+="    &                 close this window (it asks first)."$'\n'
+  o+="    ${DIM}The green bar at the bottom lists the windows; the one marked * is the one you are in.$RST"$'\n\n'
+  o+="  ${DIM}Press any key to go back.$RST"$'\n'
+  printf '%s' "$o"
+  NEED_DRAW=0
 }
 
 draw() {
-  local cols host title right i name plain fancy wins age att namew=10 n=${#SESSIONS[@]}
-  cols=$(tput cols 2>/dev/null || echo 80)
-  WIDTH=$(( cols - 4 )); (( WIDTH > 76 )) && WIDTH=76; (( WIDTH < 40 )) && WIDTH=40
-  INNER=$(( WIDTH - 4 ))
+  if [[ $MODE == help ]]; then draw_help; return; fi
+  local cols rows host total side=0 WL WR LH RH i
+  cols=$(tput cols 2>/dev/null || echo 80); rows=$(tput lines 2>/dev/null || echo 24)
+  (( cols < 44 )) && cols=44
+  total=$(( cols - 4 )); (( total > 120 )) && total=120
+  (( total >= 92 )) && side=1
   host=$(hostname 2>/dev/null || uname -n); host=${host%%.*}
-
-  for name in "${SESSIONS[@]}"; do (( ${#name} > namew )) && namew=${#name}; done
-  (( namew > INNER - 34 )) && namew=$(( INNER - 34 ))
-
-  OUT="$ESC[H"$'\n'
-  # top border:  ╭─ olluter ───────── host ─╮
-  title=" olluter "; right=" $host "
-  local fill=$(( WIDTH - 2 - 1 - ${#title} - ${#right} - 1 ))
-  (( fill < 1 )) && { right=""; fill=$(( WIDTH - 2 - 1 - ${#title} - 1 )); }
-  OUT+="  $FAINT$TL$HZ$RST$ACC$BOLD$title$RST$FAINT$(repeat "$HZ" "$fill")$RST$DIM$right$RST$FAINT$HZ$TR$RST$ESC[K"$'\n'
-  box_line "" ""
-
-  if (( n == 0 )); then
-    box_line "  No sessions are running yet." "  ${BOLD}No sessions are running yet.$RST"
-    box_line "" ""
-    box_line "  Press n to start your first one." "  ${DIM}Press ${RST}${ACC}${BOLD}n${RST}${DIM} to start your first one.$RST"
+  if (( side )); then
+    WL=$(( total * 45 / 100 )); (( WL > 58 )) && WL=58; (( WL < 46 )) && WL=46
+    WR=$(( total - WL - 1 )); COMPACT=0; BOXW=$total
   else
-    local slot
-    for (( slot = FIRST_SLOT; slot <= MAXSLOT; slot++ )); do
-      i=${ROW_AT[$slot]:-}
-      if [[ -z $i ]]; then    # a free slot, kept open on purpose
-        plain=$(printf "%s %2d  %s" " " "$slot" "(free)")
-        if [[ -n $TYPED ]] && (( 10#$TYPED == slot )); then
-          fancy="$SEL$(printf "%s %2d  %s" "$PTR" "$slot" "(free) press Enter to start a session here")"
-          plain=$(printf "%s %2d  %s" " " "$slot" "(free) press Enter to start a session here")
-          box_line "$plain" "$fancy$RST"
-        else
-          box_line "$plain" "$FAINT$plain$RST"
-        fi
-        continue
-      fi
-      name=${SESSIONS[$i]}
-      (( ${#name} > namew )) && name="${name:0:namew-1}~"
-      wins="${S_WINS[$i]} window$([[ ${S_WINS[$i]} == 1 ]] || echo s)"
-      age=$(ago "${S_CREATED[$i]}")
-      att=""; [[ ${S_ATT[$i]} != 0 ]] && att="$DOT in use"
-      plain=$(printf "%s %2d  %-*s  %-10s %s %-12s %s" " " "$slot" "$namew" "$name" "$wins" "$SEP" "$age" "$att")
-      if (( i == SELECTED )) && ! { [[ -n $TYPED ]] && (( 10#$TYPED != slot )); }; then
-        local p=$(( INNER - ${#plain} )); (( p < 0 )) && p=0
-        local body
-        body=$(printf "%s %2d  %-*s  %-10s %s %-12s " "$PTR" "$slot" "$namew" "$name" "$wins" "$SEP" "$age")
-        fancy="$SEL$BOLD$body${att:+$att}$(repeat ' ' "$p")$RST"
-        OUT+="  $FAINT$VT$RST $fancy $FAINT$VT$RST$ESC[K"$'\n'
-      else
-        fancy=$(printf "  $BOLD%2d$RST  %-*s  $DIM%-10s %s %-12s$RST " "$slot" "$namew" "$name" "$wins" "$SEP" "$age")
-        [[ -n $att ]] && fancy+="$OK$att$RST"
-        box_line "$plain" "$fancy"
-      fi
+    WL=$total; (( WL > 76 )) && WL=76; WR=$WL; COMPACT=1; BOXW=$WL; RH=7
+  fi
+  build_legend $(( BOXW - 4 ))          # its height decides how tall the list can be
+  MINI=0
+  if (( side )); then
+    LH=$(( rows - KROWS - 8 )); (( LH > 20 )) && LH=20; RH=$LH
+    (( LH < 8 )) && { MINI=1; LH=$(( rows - 6 )); (( LH < 8 )) && LH=8; RH=$LH; }
+  else
+    LH=$(( rows - KROWS - 8 - RH - 2 )); (( LH > 12 )) && LH=12
+    (( LH < 5 )) && { MINI=1; LH=$(( rows - 6 - RH - 2 )); (( LH < 4 )) && LH=4; (( LH > 12 )) && LH=12; }
+  fi
+  INNER_L=$(( WL - 4 )); INNER_R=$(( WR - 4 ))
+
+  build_list_panel
+  build_detail_panel
+
+  local OUT="$ESC[H$ESC[K"$'\n' H L R r lv lf rv rf
+  if (( side )); then
+    H=$LH
+    top_border "$WL" "olluter" "$host"; L=$REPLY
+    top_border "$WR" "Details"; R=$REPLY
+    OUT+="  $L $R$ESC[K"$'\n'
+    for (( r = 0; r < H; r++ )); do
+      lv=""; lf=""; rv=""; rf=""
+      (( r < LROWS )) && { lv=${LVIS[$r]}; lf=${LFAN[$r]}; }
+      (( r < RROWS )) && { rv=${RVIS[$r]}; rf=${RFAN[$r]}; }
+      box_row "$lv" "$lf" "$INNER_L"; L=$REPLY
+      box_row "$rv" "$rf" "$INNER_R"; R=$REPLY
+      OUT+="  $L $R$ESC[K"$'\n'
     done
-  fi
-
-  box_line "" ""
-  OUT+="  $FAINT$BL$(repeat "$HZ" $(( WIDTH - 2 )))$BR$RST$ESC[K"$'\n'
-
-  # hints
-  if (( n > 0 )); then
-    OUT+="   $DIM$UPDN or number$RST choose   $DIM$ENT$RST select   ${DIM}n$RST new   ${DIM}r$RST refresh   ${DIM}ctrl-x$RST quit$ESC[K"$'\n'
-    has_gaps && OUT+="   ${DIM}s$RST renumber ${DIM}(close the gaps: $FIRST_SLOT, $((FIRST_SLOT + 1)), $((FIRST_SLOT + 2))...)$RST$ESC[K"$'\n'
+    bottom_border "$WL" "$LIST_MORE"; L=$REPLY
+    bottom_border "$WR"; R=$REPLY
+    OUT+="  $L $R$ESC[K"$'\n'
   else
-    OUT+="   ${DIM}n$RST new session   ${DIM}r$RST refresh   ${DIM}ctrl-x$RST quit$ESC[K"$'\n'
+    top_border "$WL" "olluter" "$host"; OUT+="  $REPLY$ESC[K"$'\n'
+    for (( r = 0; r < LH; r++ )); do
+      lv=""; lf=""
+      (( r < LROWS )) && { lv=${LVIS[$r]}; lf=${LFAN[$r]}; }
+      box_row "$lv" "$lf" "$INNER_L"; OUT+="  $REPLY$ESC[K"$'\n'
+    done
+    bottom_border "$WL" "$LIST_MORE"; OUT+="  $REPLY$ESC[K"$'\n'
+    top_border "$WR" "Details"; OUT+="  $REPLY$ESC[K"$'\n'
+    for (( r = 0; r < RH; r++ )); do
+      rv=""; rf=""
+      (( r < RROWS )) && { rv=${RVIS[$r]}; rf=${RFAN[$r]}; }
+      box_row "$rv" "$rf" "$INNER_R"; OUT+="  $REPLY$ESC[K"$'\n'
+    done
+    bottom_border "$WR"; OUT+="  $REPLY$ESC[K"$'\n'
   fi
-  OUT+="$ESC[K"$'\n'
 
-  # bottom panel
+  # ---- bottom area: depends on what you are doing
   case "$MODE" in
     list)
+      if (( MINI )); then      # small window: one line instead of the Keys box
+        OUT+="   ${ACC}${BOLD}$UPDN$RST ${DIM}move$RST  ${ACC}${BOLD}$ENT$RST ${DIM}actions$RST  ${ACC}${BOLD}n$RST ${DIM}new$RST  ${ACC}${BOLD}?$RST ${DIM}all keys$RST  ${ACC}${BOLD}ctrl-x$RST ${DIM}quit$RST$ESC[K"$'\n'
+      else
+        top_border "$BOXW" "Keys"; OUT+="  $REPLY$ESC[K"$'\n'
+        for (( r = 0; r < KROWS; r++ )); do
+          box_row "${KVIS[$r]}" "${KFAN[$r]}" $(( BOXW - 4 )); OUT+="  $REPLY$ESC[K"$'\n'
+        done
+        bottom_border "$BOXW"; OUT+="  $REPLY$ESC[K"$'\n'
+      fi
       if [[ -n $TYPED ]]; then
-        OUT+="   ${DIM}Slot number:$RST $BOLD$TYPED$RST${ACC}_$RST  ${DIM}(Enter to select)$RST$ESC[K"$'\n'
+        OUT+="   ${DIM}Slot:$RST $BOLD$TYPED$RST${ACC}_$RST  ${DIM}(Enter to select)$RST$ESC[K"$'\n'
       elif [[ -n $FLASH ]]; then
         OUT+="   $FLASH$ESC[K"$'\n'
       fi ;;
     action)
-      local sname=$TARGET b0="$BTN" b1="$BTN" b2="$BTN"
-      case $ACTION in 0) b0="$BTN_ON" ;; 1) b1="$BTN_BAD" ;; 2) b2="$BTN_ON" ;; esac
-      OUT+="   What do you want to do with $ACC$BOLD$sname$RST?$ESC[K"$'\n'
+      local b0="$BTN" b1="$BTN" b2="$BTN" b3="$BTN" b4="$BTN"
+      case $ACTION in 0) b0=$BTN_ON ;; 1) b1=$BTN_ON ;; 2) b2=$BTN_ON ;; 3) b3=$BTN_BAD ;; 4) b4=$BTN_ON ;; esac
       OUT+="$ESC[K"$'\n'
-      OUT+="   $b0  Open  $RST   $b1  Close  $RST   $b2  Back  $RST$ESC[K"$'\n'
+      OUT+="   What do you want to do with $ACC$BOLD$TARGET$RST?$ESC[K"$'\n'
       OUT+="$ESC[K"$'\n'
-      OUT+="   $DIM$LR move   $ENT choose   or press o / c / b$RST$ESC[K"$'\n' ;;
+      OUT+="   $b0  Open  $RST  $b1  Rename  $RST  $b2  Edit note  $RST  $b3  Close  $RST  $b4  Back  $RST$ESC[K"$'\n'
+      OUT+="$ESC[K"$'\n'
+      OUT+="   $DIM$LR move    $ENT choose    or press  o  r  e  c  b$RST$ESC[K"$'\n' ;;
     confirm)
-      local sname=$TARGET y="$BTN" c="$BTN"
-      (( CONFIRM == 0 )) && y="$BTN_BAD" || c="$BTN_ON"
-      OUT+="   $BAD${BOLD}Close \"$sname\"?$RST Everything running inside it will stop.$ESC[K"$'\n'
+      local y="$BTN" c="$BTN"
+      (( CONFIRM == 0 )) && y=$BTN_BAD || c=$BTN_ON
+      OUT+="$ESC[K"$'\n'
+      OUT+="   $BAD${BOLD}Close \"$TARGET\"?$RST Everything running inside it will stop.$ESC[K"$'\n'
       OUT+="$ESC[K"$'\n'
       OUT+="   $y  Yes, close it  $RST   $c  Cancel  $RST$ESC[K"$'\n'
       OUT+="$ESC[K"$'\n'
       OUT+="   $DIM$ENT or y = close     $LR move     n or Esc = cancel$RST$ESC[K"$'\n' ;;
+    prompt)
+      OUT+="$ESC[K"$'\n'
+      OUT+="   $BOLD$PROMPT_TITLE$RST$ESC[K"$'\n'
+      OUT+="   $DIM$PROMPT_HELP$RST$ESC[K"$'\n' ;;
   esac
   OUT+="$ESC[J"
   printf '%s' "$OUT"
   NEED_DRAW=0
+}
+
+# ====================================================================
+#  asking for text (names, notes)
+# ====================================================================
+PROMPT_CANCEL=0; ANSWER=""
+ask() {  # ask "title" "help" "initial text"  -> ANSWER ; returns 1 if cancelled (Esc or Ctrl-c)
+  local title=$1 help=$2 text=${3:-} shown w cols
+  PROMPT_TITLE=$title; PROMPT_HELP=$help
+  local keep=$MODE; MODE=prompt; draw; MODE=$keep
+  cursor_on
+  PROMPT_CANCEL=0
+  local saved_tty; saved_tty=$(stty -g 2>/dev/null)
+  stty -isig 2>/dev/null                 # so Ctrl-c arrives as a key and cancels at once
+  trap 'PROMPT_CANCEL=1' INT
+  while true; do
+    cols=$(tput cols 2>/dev/null || echo 80); w=$(( cols - 8 ))
+    shown=$text
+    (( ${#shown} > w )) && shown="$ELL${shown:$(( ${#shown} - w + 1 ))}"     # long text: show the end
+    printf '\r%s   > %s' "$ESC[K" "$shown"
+    read_key || { (( PROMPT_CANCEL )) && break; continue; }
+    (( PROMPT_CANCEL )) && break
+    case "$KEY" in
+      ENTER) break ;;
+      ESC|CTRL_X|$'\x03') PROMPT_CANCEL=1; break ;;
+      BACKSPACE) text=${text%?} ;;
+      $'\x15') text="" ;;                                   # Ctrl-u clears the line
+      *) if (( ${#KEY} == 1 )) && [[ $KEY != [[:cntrl:]] ]] && (( ${#text} < 400 )); then text+=$KEY; fi ;;
+    esac
+  done
+  trap quit INT
+  [[ -n $saved_tty ]] && stty "$saved_tty" 2>/dev/null
+  cursor_off
+  echo
+  NEED_DRAW=1
+  (( PROMPT_CANCEL )) && return 1
+  text=${text#"${text%%[![:space:]]*}"}                       # trim spaces at both ends
+  text=${text%"${text##*[![:space:]]}"}
+  ANSWER=$text
+  return 0
 }
 
 # ====================================================================
@@ -470,26 +820,72 @@ close_session() {
   load_sessions; clamp_selection
 }
 
+edit_note() {
+  local name=$1 cur
+  cur=$(get_opt "$name" @olluter_note)
+  if ask "Note for \"$name\"" "Enter = save     Esc = cancel     erase everything to remove the note" "$cur"; then
+    set_opt "$name" @olluter_note "$ANSWER"
+    if [[ -n $ANSWER ]]; then FLASH="$OK$CHECK$RST Note saved."; else FLASH="$OK$CHECK$RST Note removed."; fi
+  else
+    FLASH="${DIM}Cancelled. The note was not changed.$RST"
+  fi
+  load_sessions; select_name "$name"
+}
+
+rename_session() {
+  local old=$1 new err
+  if ! ask "Rename \"$old\"" "Type the new name.     Enter = save     Esc = cancel" "$old"; then
+    FLASH="${DIM}Cancelled. The name was not changed.$RST"; return
+  fi
+  new=${ANSWER//[.:]/-}            # tmux doesn't allow . or : in names
+  if [[ -z $new || $new == "$old" ]]; then FLASH="${DIM}The name stays \"$old\".$RST"; return; fi
+  if tmux has-session -t "=$new" 2>/dev/null; then
+    FLASH="${WARN}A session called \"$new\" already exists.$RST"; return
+  fi
+  if err=$(tmux rename-session -t "=$old" "$new" 2>&1); then
+    FLASH="$OK$CHECK$RST Renamed to $BOLD$new$RST."
+    load_sessions; select_name "$new"; TARGET=$new
+  else
+    FLASH="${BAD}Couldn't rename it.$RST ${DIM}tmux said: $err$RST"
+  fi
+}
+
 new_session() {  # optional $1 = slot to put it in
-  local want_slot=${1:-} name out
-  printf '%s' "$ESC[J   ${BOLD}New session${want_slot:+ in slot $want_slot}$RST  ${DIM}name (Enter = automatic, Esc+Enter = cancel):$RST "
-  cursor_on
-  IFS= read -r name
-  cursor_off
-  [[ $name == *"$ESC"* ]] && return
-  name=${name//[.:]/-}     # tmux doesn't allow . or : in names
-  local args=(new-session -d -P -F '#{session_name}')
-  [[ -n $name ]] && args+=(-s "$name")
+  local want_slot=${1:-} name note out
+  if ! ask "New session${want_slot:+ in slot $want_slot}" "Give it a name, or press Enter and olluter picks one.     Esc = cancel" ""; then
+    FLASH="${DIM}Cancelled. No session was created.$RST"; return
+  fi
+  name=${ANSWER//[.:]/-}
   if [[ -n $name ]] && tmux has-session -t "=$name" 2>/dev/null; then
     FLASH="${WARN}A session called \"$name\" already exists.$RST"; return
   fi
+  ask "Add a note?  (optional)" "A reminder of what this session is for.     Enter = skip" "" || ANSWER=""
+  note=$ANSWER
+  local args=(new-session -d -P -F '#{session_name}')
+  [[ -n $name ]] && args+=(-s "$name")
   if ! out=$(tmux "${args[@]}" 2>&1); then
     FLASH="${BAD}Couldn't create the session: $out$RST"; return
   fi
   [[ -n $want_slot ]] && save_slot "$out" "$want_slot"
+  [[ -n $note ]] && set_opt "$out" @olluter_note "$note"
   load_sessions; select_name "$out"
   TARGET=$out; MODE=action; ACTION=0
   FLASH=""
+}
+
+run_action() {  # $1 = 0 open, 1 rename, 2 edit note, 3 close, 4 back   (TARGET is set)
+  local name=$TARGET
+  if ! tmux has-session -t "=$name" 2>/dev/null; then
+    MODE=list; load_sessions; clamp_selection
+    FLASH="${WARN}\"$name\" isn't running anymore.$RST"; return
+  fi
+  case $1 in
+    0) MODE=list; open_session "$name" ;;
+    1) MODE=list; rename_session "$name"; load_sessions; select_name "${TARGET:-$name}" ;;
+    2) MODE=list; edit_note "$name" ;;
+    3) MODE=confirm; CONFIRM=0 ;;
+    *) MODE=list ;;
+  esac
 }
 
 # ====================================================================
@@ -498,13 +894,15 @@ new_session() {  # optional $1 = slot to put it in
 main() {
   screen_on
   load_sessions
-  local before
+  local before selname n ticks=0
   while true; do
     (( NEED_DRAW )) && draw
-    if ! read_key "$REFRESH_SECONDS"; then
-      # idle: refresh the list if anything changed
-      if [[ $MODE == list && -z $TYPED ]]; then
-        local selname=${SESSIONS[$SELECTED]:-}
+    if ! read_key 1; then
+      # idle: every second check for a resized window, every few seconds for changed sessions
+      ticks=$(( ticks + 1 ))
+      if (( ticks >= REFRESH_SECONDS )) && [[ $MODE == list && -z $TYPED ]]; then
+        ticks=0
+        selname=${SESSIONS[$SELECTED]:-}
         before=$SNAPSHOT; load_sessions
         if [[ $SNAPSHOT != "$before" ]]; then
           [[ -n $selname ]] && select_name "$selname"; clamp_selection; NEED_DRAW=1
@@ -512,11 +910,13 @@ main() {
       fi
       continue
     fi
+    ticks=0
     NEED_DRAW=1
     [[ $KEY == CTRL_X ]] && quit
-    local n=${#SESSIONS[@]}
+    n=${#SESSIONS[@]}
 
     case "$MODE" in
+      help) MODE=list ;;
       list)
         FLASH=""
         case "$KEY" in
@@ -534,45 +934,40 @@ main() {
             [[ -n $TYPED && -n ${ROW_AT[10#$TYPED]:-} ]] && SELECTED=${ROW_AT[10#$TYPED]} ;;
           ENTER)
             if [[ -n $TYPED && -z ${ROW_AT[10#$TYPED]:-} ]]; then   # a free slot: start a session there
-              local slot=$(( 10#$TYPED )); TYPED=""; draw; new_session "$slot"; NEED_DRAW=1
+              local slot=$(( 10#$TYPED )); TYPED=""; new_session "$slot"
             else
               TYPED=""; (( n )) && { TARGET=${SESSIONS[$SELECTED]}; MODE=action; ACTION=0; }
             fi ;;
-          n|N) TYPED=""; draw; new_session; NEED_DRAW=1 ;;
+          o|O|r|R|e|E|c|C)
+            if (( n )) && [[ -z $TYPED || -n ${ROW_AT[10#${TYPED:-0}]:-} ]]; then
+              TYPED=""; TARGET=${SESSIONS[$SELECTED]}
+              case "$KEY" in o|O) run_action 0 ;; r|R) run_action 1 ;; e|E) run_action 2 ;; *) run_action 3 ;; esac
+            fi ;;
+          n|N) TYPED=""; new_session ;;
           s|S)
             TYPED=""
             if has_gaps; then
-              local selname=${SESSIONS[$SELECTED]:-}
-              renumber; load_sessions; select_name "$selname"
+              selname=${SESSIONS[$SELECTED]:-}
+              renumber; load_sessions; select_name "$selname"; LIST_TOP=0
               FLASH="$OK$CHECK$RST Renumbered: $FIRST_SLOT to $MAXSLOT, no gaps."
             else
               FLASH="${DIM}Nothing to renumber: there are no gaps.$RST"
             fi ;;
-          r|R) TYPED=""; load_sessions; clamp_selection ;;
+          '?'|h|H) TYPED=""; MODE=help ;;
           q|Q) quit ;;
           ESC) TYPED="" ;;
         esac ;;
       action)
         case "$KEY" in
-          LEFT|h|UP)            ACTION=$(( (ACTION + 2) % 3 )) ;;
-          RIGHT|l|TAB|DOWN)     ACTION=$(( (ACTION + 1) % 3 )) ;;
-          o|O) ACTION=0; KEY=ENTER ;;
-          c|C) ACTION=1; KEY=ENTER ;;
+          LEFT|h|UP)            ACTION=$(( (ACTION + ACTION_COUNT - 1) % ACTION_COUNT )) ;;
+          RIGHT|l|TAB|DOWN)     ACTION=$(( (ACTION + 1) % ACTION_COUNT )) ;;
+          o|O) run_action 0 ;;
+          r|R) run_action 1 ;;
+          e|E) run_action 2 ;;
+          c|C) run_action 3 ;;
           b|B|ESC|q) MODE=list ;;
-        esac
-        if [[ $MODE == action && $KEY == ENTER ]]; then
-          local name=$TARGET
-          if ! tmux has-session -t "=$name" 2>/dev/null; then
-            MODE=list; load_sessions; clamp_selection
-            FLASH="${WARN}\"$name\" isn't running anymore.$RST"
-          else
-            case $ACTION in
-              0) MODE=list; open_session "$name" ;;
-              1) MODE=confirm; CONFIRM=0 ;;
-              2) MODE=list ;;
-            esac
-          fi
-        fi ;;
+          ENTER) run_action "$ACTION" ;;
+        esac ;;
       confirm)
         case "$KEY" in
           LEFT|RIGHT|TAB|UP|DOWN|h|l) CONFIRM=$(( 1 - CONFIRM )) ;;
