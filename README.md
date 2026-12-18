@@ -106,7 +106,7 @@ bash install.sh            # or: bash install.sh --user
 olluter --version
 ```
 
-You should see `olluter 1.3.0`.
+You should see `olluter 1.4.0`.
 
 If you see **"command not found"**, close the terminal, open a new one, and try again. (When you install with `--user`, the installer adds olluter to your settings, and a new terminal picks that up.)
 
@@ -186,6 +186,18 @@ Every session keeps its number (its *slot*) for as long as it runs. If you close
 
 The numbers are saved inside tmux itself, so they stay the same if you quit and reopen olluter, and everyone on the same account sees the same numbers.
 
+### Change the order of your sessions
+
+Want a different order, say your most important session at the top?
+
+1. Highlight the session and press **m** (*move*). Its row turns **orange**.
+2. Press **↑** or **↓**. The session moves one place each time, and the numbers update straight away, so the list always shows the real order.
+3. Press **Enter** to drop it there. Press **Esc** instead to cancel, and everything goes back to how it was.
+
+When the session you move meets another one, the two simply swap numbers. If it meets a free slot, it moves into it. The new order is saved and stays after you quit olluter.
+
+![Reordering: the moving session is orange](screenshots/6-reorder.png)
+
 ### Leave olluter
 
 Press **Ctrl-x** on the list (or **q**). Your sessions keep running. Type `olluter` any time to come back to them, even after logging out and back in.
@@ -235,11 +247,20 @@ Press **?** in olluter to see this list on screen.
 | **e** | **edit** its note |
 | **c** | **close** it (asks first) |
 | **n** | start a **new** session (name, then optional note) in the first free slot |
+| **m** | **move**: change the order of sessions (the row turns orange; see below) |
 | **s** | re**s**lot: renumber to close the gaps left by closed sessions |
 | **?** | show all keys and tips |
 | **Ctrl-x** or **q** | leave olluter (your sessions keep running) |
 
 The list refreshes by itself every few seconds.
+
+**While reordering (orange row)**
+
+| Press | What happens |
+|---|---|
+| **↑ ↓** | move the session up or down one place; the numbers update |
+| **Enter** (or **m**) | drop it here |
+| **Esc** | cancel and restore the old order |
 
 **In the actions menu**
 

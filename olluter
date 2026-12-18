@@ -10,7 +10,7 @@
 # then Open / Close / Back. Inside a session press Ctrl-b then d to come back.
 # Ctrl-x leaves olluter.
 
-OLLUTER_VERSION="1.3.0"
+OLLUTER_VERSION="1.4.0"
 REFRESH_SECONDS="${OLLUTER_REFRESH:-3}"
 FIRST_SLOT="${OLLUTER_FIRST_SLOT:-1}"     # set to 0 to number sessions from 0
 [[ $FIRST_SLOT =~ ^[0-9]+$ ]] || FIRST_SLOT=1
@@ -100,6 +100,7 @@ Inside olluter, press ? to see every key. The short version:
   Enter                    actions menu: Open, Rename, Edit note, Close
   o r e c                  open / rename / edit note / close, right away
   n                        new session (asks for a name and an optional note)
+  m                        reorder: the row turns orange, Up/Down move it, Enter drops it
   s                        renumber slots (close the gaps left by closed sessions)
   Ctrl-x or q              leave olluter
 
@@ -156,14 +157,16 @@ if [[ -z "${NO_COLOR:-}" ]]; then
     OK="$ESC[38;5;114m"; WARN="$ESC[38;5;221m"; BAD="$ESC[38;5;203m"
     SEL="$ESC[48;5;24m$ESC[38;5;231m"; BTN="$ESC[48;5;238m$ESC[38;5;252m"
     BTN_ON="$ESC[48;5;81m$ESC[38;5;16m$BOLD"; BTN_BAD="$ESC[48;5;203m$ESC[38;5;16m$BOLD"
+    MOVEC="$ESC[48;5;208m$ESC[38;5;16m"; ORANGE="$ESC[38;5;208m"
   else
     ACC="$ESC[36m"; DIM="$ESC[2m"; FAINT="$ESC[2m"
     OK="$ESC[32m"; WARN="$ESC[33m"; BAD="$ESC[31m"
     SEL="$ESC[7m"; BTN="$ESC[7m"; BTN_ON="$ESC[46;30m$BOLD"; BTN_BAD="$ESC[41;30m$BOLD"
+    MOVEC="$ESC[43;30m"; ORANGE="$ESC[33m"
   fi
 else
   RST=""; BOLD=""; ACC=""; DIM=""; FAINT=""; OK=""; WARN=""; BAD=""
-  SEL="$ESC[7m"; BTN=""; BTN_ON="$ESC[7m"; BTN_BAD="$ESC[7m"
+  SEL="$ESC[7m"; BTN=""; BTN_ON="$ESC[7m"; BTN_BAD="$ESC[7m"; MOVEC="$ESC[7m"; ORANGE=""
 fi
 
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
@@ -172,10 +175,10 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
 esac
 if (( UTF )); then
   TL="╭"; TR="╮"; BL="╰"; BR="╯"; HZ="─"; VT="│"; PTR="❯"; DOT="●"; SEP="·"
-  UPDN="↑↓"; LR="←→"; ENT="⏎"; CHECK="✓"; NOTE_ICON="✎"; ELL="…"; MARK="◂"; UP="↑"; DOWN="↓"
+  UPDN="↑↓"; LR="←→"; ENT="⏎"; CHECK="✓"; NOTE_ICON="✎"; ELL="…"; MARK="◂"; UP="↑"; DOWN="↓"; MOVEP="↕"
 else
   TL="+"; TR="+"; BL="+"; BR="+"; HZ="-"; VT="|"; PTR=">"; DOT="*"; SEP="-"
-  UPDN="up/down"; LR="left/right"; ENT="Enter"; CHECK="ok"; NOTE_ICON="+"; ELL="~"; MARK="<"; UP="^"; DOWN="v"
+  UPDN="up/down"; LR="left/right"; ENT="Enter"; CHECK="ok"; NOTE_ICON="+"; ELL="~"; MARK="<"; UP="^"; DOWN="v"; MOVEP="="
 fi
 
 # bash 3 (macOS default) only accepts whole seconds for read -t
@@ -326,7 +329,8 @@ clamp_selection() {  # make sure the highlight is on a real session
 # ====================================================================
 #  state
 # ====================================================================
-MODE=list          # list | action | confirm | prompt | help
+MODE=list          # list | action | confirm | prompt | help | move
+MOVE_NAME=""; MV_NAMES=(); MV_SLOTS=()
 SELECTED=0
 ACTION=0           # 0 Open, 1 Rename, 2 Edit note, 3 Close, 4 Back
 ACTION_COUNT=5
@@ -444,9 +448,15 @@ build_list_panel() {  # needs INNER_L and LH
     ni=" "; [[ ${S_NOTE[$i]} == 1 ]] && ni=$NOTE_ICON
     ai=" "; [[ ${S_ATT[$i]} != 0 ]] && ai=$DOT
     if (( slot == hl )); then
-      vis=$(printf '%s %2d  %s %6s %s %s' "$PTR" "$slot" "$name" "$wb" "$ni" "$ai")
-      vis=$vis$(repeat ' ' $(( INNER_L - ${#vis} )))
-      ladd "$vis" "$SEL$BOLD$vis$RST"
+      if [[ $MODE == move ]]; then
+        vis=$(printf '%s %2d  %s %6s %s %s' "$MOVEP" "$slot" "$name" "$wb" "$ni" "$ai")
+        vis=$vis$(repeat ' ' $(( INNER_L - ${#vis} )))
+        ladd "$vis" "$MOVEC$BOLD$vis$RST"
+      else
+        vis=$(printf '%s %2d  %s %6s %s %s' "$PTR" "$slot" "$name" "$wb" "$ni" "$ai")
+        vis=$vis$(repeat ' ' $(( INNER_L - ${#vis} )))
+        ladd "$vis" "$SEL$BOLD$vis$RST"
+      fi
     else
       vis=$(printf '  %2d  %s %6s %s %s' "$slot" "$name" "$wb" "$ni" "$ai")
       fan=$(printf '  %s%2d%s  %s %s%6s%s %s%s%s %s%s%s' "$BOLD" "$slot" "$RST" "$name" "$DIM" "$wb" "$RST" "$ACC" "$ni" "$RST" "$OK" "$ai" "$RST")
@@ -542,17 +552,18 @@ build_legend() {  # inner width -> KVIS/KFAN
   local inner=$1 gap=3
   local LEGEND_GROUPS=("Navigate" "Selected session" "Manage")
   local LEGEND=(
-    "Navigate|$UPDN|move"
-    "Navigate|1-9|jump to a slot"
-    "Navigate|$ENT|actions menu"
-    "Navigate|?|all keys and tips"
-    "Selected session|o|open"
-    "Selected session|r|rename"
-    "Selected session|e|edit note"
-    "Selected session|c|close"
-    "Manage|n|new session"
-    "Manage|s|renumber slots"
-    "Manage|ctrl-x|quit olluter"
+    "Navigate|$UPDN|Move"
+    "Navigate|1-9|Jump to a slot"
+    "Navigate|$ENT|Actions menu"
+    "Navigate|?|All keys and tips"
+    "Selected session|o|Open"
+    "Selected session|r|Rename"
+    "Selected session|e|Edit note"
+    "Selected session|c|Close"
+    "Manage|n|New session"
+    "Manage|m|Reorder sessions"
+    "Manage|s|Renumber slots"
+    "Manage|ctrl-x|Quit olluter"
   )
   local ng=${#LEGEND_GROUPS[@]} g e used need r maxr
   local cellw=() keyw=() cnt=() entry gname k l idx
@@ -615,21 +626,22 @@ draw_help() {
   local o="$ESC[H$ESC[J"$'\n'
   o+="  ${ACC}${BOLD}olluter $OLLUTER_VERSION$RST ${DIM}- all keys$RST"$'\n\n'
   o+="  ${BOLD}On the list$RST"$'\n'
-  o+="    $UPDN or a number    choose a session. Its details and note show on the right."$'\n'
-  o+="    $ENT                 actions menu: Open, Rename, Edit note, Close."$'\n'
-  o+="    o r e c           do that straight away to the highlighted session."$'\n'
-  o+="    n                 new session (asks for a name, then an optional note)."$'\n'
-  o+="    s                 renumber slots, closing the gaps left by closed sessions."$'\n'
-  o+="    ctrl-x or q       leave olluter. Your sessions keep running."$'\n\n'
+  o+="    $UPDN or a number    Choose a session. Its details and note show on the right."$'\n'
+  o+="    $ENT                 Actions menu: Open, Rename, Edit note, Close."$'\n'
+  o+="    o r e c           Do that straight away to the highlighted session."$'\n'
+  o+="    n                 New session (asks for a name, then an optional note)."$'\n'
+  o+="    m                 Reorder: the row turns orange. $UPDN moves it, $ENT drops it, Esc cancels."$'\n'
+  o+="    s                 Renumber slots, closing the gaps left by closed sessions."$'\n'
+  o+="    ctrl-x or q       Leave olluter. Your sessions keep running."$'\n\n'
   o+="  ${BOLD}Slots$RST"$'\n'
   o+="    A session keeps its number until you renumber. Closed sessions leave a (free)"$'\n'
   o+="    slot. Type a free slot's number and press Enter to start a session there."$'\n\n'
   o+="  ${BOLD}Inside a session$RST  ${DIM}(every command starts with Ctrl-b: hold Ctrl, tap b, let go, then tap the key)$RST"$'\n'
-  o+="    d                 go back to olluter. The session keeps running."$'\n'
-  o+="    c                 create a new window in this session."$'\n'
-  o+="    n / p             next / previous window.      0 - 9   jump to that window."$'\n'
-  o+="    w                 pick a window from a list.   ,       rename this window."$'\n'
-  o+="    &                 close this window (it asks first)."$'\n'
+  o+="    d                 Go back to olluter. The session keeps running."$'\n'
+  o+="    c                 Create a new window in this session."$'\n'
+  o+="    n / p             Next / previous window.      0 - 9   Jump to that window."$'\n'
+  o+="    w                 Pick a window from a list.   ,       Rename this window."$'\n'
+  o+="    &                 Close this window (it asks first)."$'\n'
   o+="    ${DIM}The green bar at the bottom lists the windows; the one marked * is the one you are in.$RST"$'\n\n'
   o+="  ${DIM}Press any key to go back.$RST"$'\n'
   printf '%s' "$o"
@@ -702,7 +714,7 @@ draw() {
   case "$MODE" in
     list)
       if (( MINI )); then      # small window: one line instead of the Keys box
-        OUT+="   ${ACC}${BOLD}$UPDN$RST ${DIM}move$RST  ${ACC}${BOLD}$ENT$RST ${DIM}actions$RST  ${ACC}${BOLD}n$RST ${DIM}new$RST  ${ACC}${BOLD}?$RST ${DIM}all keys$RST  ${ACC}${BOLD}ctrl-x$RST ${DIM}quit$RST$ESC[K"$'\n'
+        OUT+="   ${ACC}${BOLD}$UPDN$RST ${DIM}Move$RST  ${ACC}${BOLD}$ENT$RST ${DIM}Actions$RST  ${ACC}${BOLD}n$RST ${DIM}New$RST  ${ACC}${BOLD}m$RST ${DIM}Reorder$RST  ${ACC}${BOLD}?$RST ${DIM}All keys$RST  ${ACC}${BOLD}ctrl-x$RST ${DIM}Quit$RST$ESC[K"$'\n'
       else
         top_border "$BOXW" "Keys"; OUT+="  $REPLY$ESC[K"$'\n'
         for (( r = 0; r < KROWS; r++ )); do
@@ -723,7 +735,7 @@ draw() {
       OUT+="$ESC[K"$'\n'
       OUT+="   $b0  Open  $RST  $b1  Rename  $RST  $b2  Edit note  $RST  $b3  Close  $RST  $b4  Back  $RST$ESC[K"$'\n'
       OUT+="$ESC[K"$'\n'
-      OUT+="   $DIM$LR move    $ENT choose    or press  o  r  e  c  b$RST$ESC[K"$'\n' ;;
+      OUT+="   $DIM$LR Move    $ENT Choose    or press  o  r  e  c  b$RST$ESC[K"$'\n' ;;
     confirm)
       local y="$BTN" c="$BTN"
       (( CONFIRM == 0 )) && y=$BTN_BAD || c=$BTN_ON
@@ -732,7 +744,12 @@ draw() {
       OUT+="$ESC[K"$'\n'
       OUT+="   $y  Yes, close it  $RST   $c  Cancel  $RST$ESC[K"$'\n'
       OUT+="$ESC[K"$'\n'
-      OUT+="   $DIM$ENT or y = close     $LR move     n or Esc = cancel$RST$ESC[K"$'\n' ;;
+      OUT+="   $DIM$ENT or y = Close     $LR Move     n or Esc = Cancel$RST$ESC[K"$'\n' ;;
+    move)
+      OUT+="$ESC[K"$'\n'
+      OUT+="   ${ORANGE}${BOLD}Reordering \"$MOVE_NAME\"$RST   ${DIM}now in slot ${SLOT_OF[$SELECTED]}$RST$ESC[K"$'\n'
+      OUT+="$ESC[K"$'\n'
+      OUT+="   ${ACC}${BOLD}$UPDN$RST ${DIM}Move it up or down$RST     ${ACC}${BOLD}$ENT$RST ${DIM}Drop it here$RST     ${ACC}${BOLD}Esc$RST ${DIM}Cancel and put everything back$RST$ESC[K"$'\n' ;;
     prompt)
       OUT+="$ESC[K"$'\n'
       OUT+="   $BOLD$PROMPT_TITLE$RST$ESC[K"$'\n'
@@ -873,6 +890,38 @@ new_session() {  # optional $1 = slot to put it in
   FLASH=""
 }
 
+begin_move() {
+  local i
+  if (( ${#SESSIONS[@]} == 0 )); then FLASH="${DIM}There are no sessions to reorder.$RST"; return; fi
+  if (( MAXSLOT <= FIRST_SLOT )); then FLASH="${DIM}There is only one slot, so there is nothing to reorder.$RST"; return; fi
+  MOVE_NAME=${SESSIONS[$SELECTED]}
+  MV_NAMES=(); MV_SLOTS=()
+  for i in "${!SESSIONS[@]}"; do MV_NAMES+=("${SESSIONS[$i]}"); MV_SLOTS+=("${SLOT_OF[$i]}"); done
+  MODE=move
+}
+
+move_step() {  # $1 = -1 (up) or 1 (down): the session moves one slot; if another session is there they swap
+  local name=$MOVE_NAME i from to other
+  select_name "$name"; i=$SELECTED; from=${SLOT_OF[$i]}; to=$(( from + $1 ))
+  (( to < FIRST_SLOT || to > MAXSLOT )) && return
+  other=${ROW_AT[$to]:-}
+  [[ -n $other ]] && save_slot "${SESSIONS[$other]}" "$from"
+  save_slot "$name" "$to"
+  load_sessions; select_name "$name"
+}
+
+end_move() {  # $1 = keep | undo
+  local i
+  if [[ $1 == undo ]]; then
+    for i in "${!MV_NAMES[@]}"; do save_slot "${MV_NAMES[$i]}" "${MV_SLOTS[$i]}"; done
+    load_sessions; select_name "$MOVE_NAME"
+    FLASH="${DIM}Cancelled. The order is back as it was.$RST"
+  else
+    FLASH="$OK$CHECK$RST Moved $BOLD$MOVE_NAME$RST to slot ${SLOT_OF[$SELECTED]}."
+  fi
+  MODE=list; MOVE_NAME=""
+}
+
 run_action() {  # $1 = 0 open, 1 rename, 2 edit note, 3 close, 4 back   (TARGET is set)
   local name=$TARGET
   if ! tmux has-session -t "=$name" 2>/dev/null; then
@@ -944,6 +993,7 @@ main() {
               case "$KEY" in o|O) run_action 0 ;; r|R) run_action 1 ;; e|E) run_action 2 ;; *) run_action 3 ;; esac
             fi ;;
           n|N) TYPED=""; new_session ;;
+          m|M) TYPED=""; begin_move ;;
           s|S)
             TYPED=""
             if has_gaps; then
@@ -956,6 +1006,13 @@ main() {
           '?'|h|H) TYPED=""; MODE=help ;;
           q|Q) quit ;;
           ESC) TYPED="" ;;
+        esac ;;
+      move)
+        case "$KEY" in
+          UP|k)   move_step -1 ;;
+          DOWN|j) move_step 1 ;;
+          ENTER|m|M) end_move keep ;;
+          ESC|q|Q) end_move undo ;;
         esac ;;
       action)
         case "$KEY" in
