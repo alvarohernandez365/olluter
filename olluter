@@ -2,15 +2,18 @@
 # olluter - a friendly menu for tmux sessions.
 #
 #   olluter                 open the session menu
+#   olluter --save          save session records now (quiet, safe for cron)
+#   olluter --restore       bring back sessions lost when the tmux server went away
+#   olluter --autosave on   save every 5 minutes, also with the menu closed
 #   olluter --install-tmux  install tmux for you (asks first)
 #   olluter --help          show help
 #   olluter --version       show version
 #
 # On the list: arrows (or a number) to choose, Enter to select,
-# then Open / Close / Back. Inside a session press Ctrl-b then d to come back.
+# then what to do with it. Inside a session press Ctrl-b then d to come back.
 # Ctrl-x leaves olluter.
 
-OLLUTER_VERSION="1.4.0"
+OLLUTER_VERSION="2.0.0"
 REFRESH_SECONDS="${OLLUTER_REFRESH:-3}"
 FIRST_SLOT="${OLLUTER_FIRST_SLOT:-1}"     # set to 0 to number sessions from 0
 [[ $FIRST_SLOT =~ ^[0-9]+$ ]] || FIRST_SLOT=1
@@ -93,19 +96,43 @@ olluter $OLLUTER_VERSION - a simple menu for your tmux sessions
 
 Usage:
   olluter                  open the menu
+  olluter --save           save session records now (quiet, safe for cron)
+  olluter --restore        bring back sessions lost when the tmux server went away
+  olluter --autosave on    also save every 5 minutes, with the menu closed
+  olluter --autosave off   stop doing that (no option: show if it is on)
   olluter --install-tmux   install tmux (add -y to skip the question)
 
 Inside olluter, press ? to see every key. The short version:
-  Up/Down or a number      choose a session (its note shows on the right)
-  Enter                    actions menu: Open, Rename, Edit note, Close
-  o r e c                  open / rename / edit note / close, right away
+  Up/Down or a number      choose a session (its details and note show on the right)
+  Enter                    actions for the highlighted session
+  o                        open it, or bring it back when it is not running
+  r / e                    rename it / edit its note
+  a                        archive it: save it, then close it (asks first)
+  c                        close it for good, or remove its saved record (asks first)
+  g                        bring back every session that stopped with a restart
   n                        new session (asks for a name and an optional note)
-  m                        reorder: the row turns orange, Up/Down move it, Enter drops it
+  f                        show all, active, not active or archived sessions
+  /                        search names and notes (Esc clears the search)
+  m                        reorder: Up/Down moves it, Enter drops it, Esc cancels
   s                        renumber slots (close the gaps left by closed sessions)
-  Ctrl-x or q              leave olluter
+  Ctrl-x or q              leave olluter (your sessions keep running)
 
 Slots: each session keeps its number. Closing session 1 leaves slot 1 free,
-so session 2 stays number 2. Set OLLUTER_FIRST_SLOT=0 to count from 0.
+so session 2 stays number 2.
+
+Saving: olluter keeps a record of every session (name, note, slot, windows,
+panes, folders, the command that was running, and the last 2000 lines of
+screen text) in ~/.local/state/olluter, readable only by you. After a restart
+you can bring sessions back. Programs are never started again by themselves:
+each window only tells you what was running.
+
+Settings (environment variables):
+  OLLUTER_ACTIVE_MINUTES=10   quiet for this long means "Not active"
+  OLLUTER_SAVE_EVERY=30       seconds between saves while the menu is open
+  OLLUTER_REFRESH=3           seconds between refreshes of the list
+  OLLUTER_FIRST_SLOT=1        set to 0 to count from 0
+  OLLUTER_AUTOSAVE=cron       make --autosave on use cron instead of systemd
+  NO_COLOR=1                  no colors
 
 Inside a session:
   Ctrl-b then d            come back to olluter (the session keeps running)
@@ -113,37 +140,45 @@ Inside a session:
 EOF
 }
 
+OLLUTER_ACTION="menu"
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
   -v|--version) echo "olluter $OLLUTER_VERSION"; exit 0 ;;
   --install-tmux)
     y=0; [[ "${2:-}" == -y || "${2:-}" == --yes ]] && y=1
     install_tmux "$y"; exit $? ;;
+  --save) OLLUTER_ACTION=save ;;
+  --restore) OLLUTER_ACTION=restore ;;
+  --autosave)
+    OLLUTER_ACTION=autosave; AUTOSAVE_WANT=${2:-status}
+    case $AUTOSAVE_WANT in on|off|status) ;; *) echo "Use: olluter --autosave on, or olluter --autosave off" >&2; exit 2 ;; esac ;;
   "") ;;
   *) echo "olluter: unknown option '$1'"; echo; usage; exit 2 ;;
 esac
 
 # ====================================================================
-#  checks
+#  checks (the menu only: --save must work without a terminal)
 # ====================================================================
-if ! command -v tmux >/dev/null 2>&1; then
-  echo "olluter needs tmux, which isn't installed yet."
-  install_tmux || exit 1
-  echo
-fi
+if [[ $OLLUTER_ACTION == menu ]]; then
+  if ! type -P tmux >/dev/null 2>&1; then
+    echo "olluter needs tmux, which isn't installed yet."
+    install_tmux || exit 1
+    echo
+  fi
 
-if [[ ! -t 0 || ! -t 1 ]]; then
-  echo "olluter must be run in an interactive terminal." >&2
-  exit 1
-fi
+  if [[ ! -t 0 || ! -t 1 ]]; then
+    echo "olluter must be run in an interactive terminal." >&2
+    exit 1
+  fi
 
-if [[ -n "${TMUX:-}" ]]; then
-  current=$(tmux display-message -p '#S' 2>/dev/null)
-  echo "You're already inside a tmux session${current:+ (\"$current\")}."
-  echo
-  echo "Leave it first: press Ctrl-b, let go, then press d."
-  echo "Then type olluter again."
-  exit 1
+  if [[ -n "${TMUX:-}" ]]; then
+    current=$(tmux display-message -p '#S' 2>/dev/null)
+    echo "You're already inside a tmux session${current:+ (\"$current\")}."
+    echo
+    echo "Leave it first: press Ctrl-b, let go, then press d."
+    echo "Then type olluter again."
+    exit 1
+  fi
 fi
 
 # ====================================================================
@@ -174,10 +209,12 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *) UTF=0 ;;
 esac
 if (( UTF )); then
-  TL="╭"; TR="╮"; BL="╰"; BR="╯"; HZ="─"; VT="│"; PTR="❯"; DOT="●"; SEP="·"
+  TL="╭"; TR="╮"; BL="╰"; BR="╯"; HZ="─"; VT="│"; PTR="❯"; DOT="◆"; SEP="·"
+  ICON_ON="●"; ICON_OFF="○"; ICON_ARCH="▪"; ICON_LOST="✕"
   UPDN="↑↓"; LR="←→"; ENT="⏎"; CHECK="✓"; NOTE_ICON="✎"; ELL="…"; MARK="◂"; UP="↑"; DOWN="↓"; MOVEP="↕"
 else
-  TL="+"; TR="+"; BL="+"; BR="+"; HZ="-"; VT="|"; PTR=">"; DOT="*"; SEP="-"
+  TL="+"; TR="+"; BL="+"; BR="+"; HZ="-"; VT="|"; PTR=">"; DOT="@"; SEP="-"
+  ICON_ON="*"; ICON_OFF="o"; ICON_ARCH="-"; ICON_LOST="x"
   UPDN="up/down"; LR="left/right"; ENT="Enter"; CHECK="ok"; NOTE_ICON="+"; ELL="~"; MARK="<"; UP="^"; DOWN="v"; MOVEP="="
 fi
 
@@ -198,8 +235,6 @@ trap screen_off EXIT
 trap quit INT TERM
 NEED_DRAW=1
 trap 'NEED_DRAW=1' WINCH
-
-repeat() { local s="" i; for ((i = 0; i < $2; i++)); do s+="$1"; done; printf '%s' "$s"; }
 
 # read one key into KEY. Arrow keys become UP/DOWN/LEFT/RIGHT.
 read_key() {
@@ -230,13 +265,61 @@ read_key() {
 # Every session keeps a fixed "slot" number, stored inside tmux itself as the
 # session option @olluter_slot. When a session is closed its slot stays empty,
 # and new sessions take the first free slot. "s" squeezes them back to 1, 2, 3...
+#
+# The list holds running sessions and saved records of sessions that are not
+# running. The S_ arrays always hold every row; ROW_AT holds only the rows the
+# current filter and search let through.
 SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=(); S_NOTE=()
+S_STATE=()     # active | notactive | archived | lost
+S_LIVE=()      # 1 = running, 0 = saved record
+S_SID=()       # tmux's own id ($3) of a running session
+S_REC=()       # record id (may be empty for a brand-new session)
+S_LAST=(); S_KEY=()
 SLOT_OF=()     # session index -> slot number
-ROW_AT=()      # slot number   -> session index (sparse)
-MAXSLOT=0
+ALL_AT=()      # slot number   -> session index, every row (sparse)
+ROW_AT=()      # slot number   -> session index, visible rows (sparse)
+MAXSLOT=0; VISIBLE=0
+ACTIVE_MINUTES="${OLLUTER_ACTIVE_MINUTES:-10}"
+[[ $ACTIVE_MINUTES =~ ^[0-9]+$ ]] || ACTIVE_MINUTES=10     # 0 = only sessions open somewhere count as active
+FILTER=all       # all | active | notactive | archived (archived includes lost)
+SEARCH=""
+COUNT_ALL=0; COUNT_ACTIVE=0; COUNT_NOT_ACTIVE=0; COUNT_ARCHIVED=0; LOST_COUNT=0
+
+# tmux decides from the language settings whether it may print accents. A timer
+# or cron job has no such settings and would get "ni_o" for "niño", so olluter
+# always asks for UTF-8. (Opening a session uses the plain command instead.)
+tmux() { command tmux -u "$@"; }
+have_tmux() { type -P tmux >/dev/null 2>&1; }
+
+NOW=0
+now() {  # sets NOW (epoch seconds), without starting a process when bash can
+  if [[ -n ${EPOCHSECONDS:-} ]]; then NOW=$EPOCHSECONDS; else NOW=$(date +%s); fi
+}
+
+tmux_arg() {  # tmux_arg text -> REPLY ; tmux reads a final ";" as "next command"
+  REPLY=$1
+  [[ $REPLY == *';' ]] && REPLY="${REPLY%;}\\;"
+  return 0
+}
+
+# Sessions are always addressed as "=name:".  The "=" asks for an exact match,
+# and the final ":" keeps a name that ends in ";" from being cut short.
+
+tmux_literal() {  # tmux_literal text -> REPLY ; for values where tmux expands formats like #h
+  local rest=$1 out="" part
+  while [[ $rest == *'#'* ]]; do
+    part=${rest%%'#'*}; out+=$part; rest=${rest#"$part"}
+    part=${rest%%[!#]*}; rest=${rest#"$part"}        # the whole run of "#"
+    # "##" stands for "#", except before "[": tmux leaves such a run as it is
+    [[ $rest == '['* ]] || part+=$part
+    out+=$part
+  done
+  REPLY=$out$rest
+}
 
 set_opt() {  # session key value   (an empty value removes the option)
-  local n=$1 k=$2 v=$3
+  local n=$1 k=$2 v REPLY
+  tmux_arg "$3"; v=$REPLY
   if [[ -z $v ]]; then
     tmux set-option -q -u -t "=$n:" "$k" 2>/dev/null || tmux set-option -q -u -t "=$n" "$k" 2>/dev/null
   else
@@ -248,51 +331,208 @@ get_opt() {  # session key
 }
 save_slot() { set_opt "$1" @olluter_slot "$2"; }
 
-load_sessions() {
-  SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=(); S_NOTE=(); SLOT_OF=(); ROW_AT=()
-  local created wins att slot hasnote name i raw=() pending=()
-  # tmux prints tabs as "_", so "|" is the separator; the name is last.
-  while IFS='|' read -r created wins att slot hasnote name; do
-    [[ -z "$name" ]] && continue
-    SESSIONS+=("$name"); S_CREATED+=("$created"); S_WINS+=("$wins"); S_ATT+=("$att"); S_NOTE+=("$hasnote"); raw+=("$slot")
-  done < <(tmux list-sessions -F '#{session_created}|#{session_windows}|#{session_attached}|#{@olluter_slot}|#{?#{@olluter_note},1,0}|#{session_name}' 2>/dev/null | sort -n)
+# Newest window activity for a live session.  tmux prints an epoch second;
+# older tmux versions simply return an empty value, which means quiet.
+session_activity() {  # session_activity name -> newest activity (epoch or 0)
+  local name=$1 stamp latest=0
+  while IFS= read -r stamp; do
+    [[ $stamp =~ ^[0-9]+$ ]] || continue
+    (( stamp > latest )) && latest=$stamp
+  done < <(tmux list-windows -t "=$name:" -F '#{window_activity}' 2>/dev/null)
+  printf '%s\n' "$latest"
+}
 
-  # keep the slots sessions already have (if two claim the same one, the older wins)
+state_label() {  # state_label state -> REPLY, in full
+  case $1 in
+    active) REPLY="Active" ;;
+    notactive) REPLY="Not active" ;;
+    archived) REPLY="Archived" ;;
+    *) REPLY="Not running since restart" ;;
+  esac
+}
+
+# ---- saved records, remembered between refreshes ----
+# Checking and reading every record takes a few processes each, so a record is
+# read again only when its line in "ls -li" changes (every save makes a new file).
+RC_ID=(); RC_SIG=(); RC_OK=(); RC_NAME=(); RC_NOTE=(); RC_SLOT=(); RC_CREATED=()
+RC_LAST=(); RC_STATUS=(); RC_PID=(); RC_START=(); RC_WINS=()
+RC_LISTING="?"; DAMAGED_COUNT=0
+
+load_records() {  # load_records " id id " ; ids of running sessions, which need no reading
+  local running=$1 listing line id i old sig f
+  listing=$(ls -lin "$OLLUTER_REC_DIR" 2>/dev/null)
+  [[ "$running$listing" == "$RC_LISTING" ]] && return
+  RC_LISTING="$running$listing"
+  local O_ID=(${RC_ID[@]+"${RC_ID[@]}"}) O_SIG=(${RC_SIG[@]+"${RC_SIG[@]}"}) O_OK=(${RC_OK[@]+"${RC_OK[@]}"})
+  local O_NAME=("${RC_NAME[@]}") O_NOTE=("${RC_NOTE[@]}") O_SLOT=("${RC_SLOT[@]}") O_CREATED=("${RC_CREATED[@]}")
+  local O_LAST=("${RC_LAST[@]}") O_STATUS=("${RC_STATUS[@]}") O_PID=("${RC_PID[@]}") O_START=("${RC_START[@]}") O_WINS=("${RC_WINS[@]}")
+  RC_ID=(); RC_SIG=(); RC_OK=(); RC_NAME=(); RC_NOTE=(); RC_SLOT=(); RC_CREATED=()
+  RC_LAST=(); RC_STATUS=(); RC_PID=(); RC_START=(); RC_WINS=(); DAMAGED_COUNT=0
+  while IFS= read -r line; do
+    id=${line##* }
+    [[ $id == *.rec ]] || continue
+    id=${id%.rec}
+    [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    [[ $running == *" $id "* ]] && continue
+    sig=$line; old=-1
+    for i in "${!O_ID[@]}"; do [[ ${O_SIG[$i]} == "$sig" ]] && { old=$i; break; }; done
+    if (( old >= 0 )); then
+      M_OK=${O_OK[$old]}; M_NAME=${O_NAME[$old]}; M_NOTE=${O_NOTE[$old]}; M_SLOT=${O_SLOT[$old]}
+      M_CREATED=${O_CREATED[$old]}; M_LAST=${O_LAST[$old]}; M_STATUS=${O_STATUS[$old]}
+      M_PID=${O_PID[$old]}; M_START=${O_START[$old]}; M_WINS=${O_WINS[$old]}
+    else
+      f="$OLLUTER_REC_DIR/$id.rec"
+      M_OK=1; rec_valid "$f" || M_OK=0
+      rec_meta "$f"
+      [[ -n $M_NAME ]] || M_OK=0
+    fi
+    RC_ID+=("$id"); RC_SIG+=("$sig"); RC_OK+=("$M_OK"); RC_NAME+=("$M_NAME"); RC_NOTE+=("$M_NOTE")
+    RC_SLOT+=("$M_SLOT"); RC_CREATED+=("$M_CREATED"); RC_LAST+=("$M_LAST"); RC_STATUS+=("$M_STATUS")
+    RC_PID+=("$M_PID"); RC_START+=("$M_START"); RC_WINS+=("$M_WINS")
+    [[ $M_OK == 1 ]] || DAMAGED_COUNT=$(( DAMAGED_COUNT + 1 ))
+  done <<<"$listing"
+}
+
+add_row() {  # name created windows attached note state live sid record-id last key
+  SESSIONS+=("$1"); S_CREATED+=("$2"); S_WINS+=("$3"); S_ATT+=("$4"); S_NOTE+=("$5")
+  S_STATE+=("$6"); S_LIVE+=("$7"); S_SID+=("$8"); S_REC+=("$9"); S_LAST+=("${10}"); S_KEY+=("${11}")
+}
+
+LIVE_SOCK=""
+load_sessions() {
+  local old_key=${S_KEY[$SELECTED]:-} old_name=${SESSIONS[$SELECTED]:-}
+  local line kind rest sid created wins att slot lid name n i state cutoff running=" "
+  local raw=() pending=() notes=() acts=()
+  SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=(); S_NOTE=(); S_STATE=(); S_LIVE=()
+  S_SID=(); S_REC=(); S_LAST=(); S_KEY=(); SLOT_OF=(); ALL_AT=()
+  now; cutoff=$(( NOW - 10#$ACTIVE_MINUTES * 60 ))
+
+  # One tmux call answers everything. With no server running it prints nothing
+  # (and starts nothing). After sorting: 1 server, 2 notes, 3 activity, 4 sessions.
+  local pid="" sock="$LIVE_SOCK"
+  while IFS= read -r line; do
+    kind=${line%%|*}; rest=${line#*|}
+    case $kind in
+      1) pid=${rest%%|*}; sock=${rest#*|} ;;
+      2) n=${rest%%|*}; notes[${n#\$}]=${rest#*|} ;;
+      3) n=${rest%%|*}; n=${n#\$}; rest=${rest#*|}
+         [[ $rest =~ ^[0-9]+$ ]] && (( rest > ${acts[$n]:-0} )) && acts[$n]=$rest ;;
+      4) created=${rest%%|*}; rest=${rest#*|}; sid=${rest%%|*}; rest=${rest#*|}
+         wins=${rest%%|*}; rest=${rest#*|}; att=${rest%%|*}; rest=${rest#*|}
+         slot=${rest%%|*}; rest=${rest#*|}; lid=${rest%%|*}; name=${rest#*|}
+         [[ -n $name ]] || continue
+         n=${sid#\$}; state=notactive
+         [[ $att != 0 ]] || (( ${acts[$n]:-0} > cutoff )) && state=active
+         add_row "$name" "$created" "$wins" "$att" "${notes[$n]:-}" "$state" 1 "$sid" "$lid" "${acts[$n]:-0}" "${lid:-name:$name}"
+         raw+=("$slot"); [[ -n $lid ]] && running+="$lid " ;;
+    esac
+  done < <(tmux list-sessions -F '2|#{session_id}|#{@olluter_note}' \; \
+             list-windows -a -F '3|#{session_id}|#{window_activity}' \; \
+             list-sessions -F '4|#{session_created}|#{session_id}|#{session_windows}|#{session_attached}|#{@olluter_slot}|#{@olluter_id}|#{session_name}' \; \
+             display-message -p '1|#{pid}|#{socket_path}' 2>/dev/null | LC_ALL=C sort -t'|' -k1,1n -k2,2n)
+  if [[ "$pid" != "$SRV_PID" || "$sock" != "$LIVE_SOCK" || -z $SRV_START ]]; then
+    LIVE_SOCK=$sock; SRV_PID=$pid; SRV_START=""
+    [[ -n $pid ]] && server_start "$sock"
+  fi
+
+  # Saved records whose session is not running. The id decides, not the name:
+  # an archived "work" stays visible next to a new session called "work".
+  load_records "$running"
+  for i in "${!RC_ID[@]}"; do
+    [[ ${RC_OK[$i]} == 1 ]] || continue
+    state=lost
+    case ${RC_STATUS[$i]} in
+      archived) state=archived ;;
+      running)  # it ended by itself while this same tmux server kept going
+        [[ -n $SRV_PID && "${RC_PID[$i]} ${RC_START[$i]}" == "$SRV_PID $SRV_START" ]] && state=archived ;;
+    esac
+    add_row "${RC_NAME[$i]}" "${RC_CREATED[$i]}" "${RC_WINS[$i]}" 0 "${RC_NOTE[$i]}" "$state" 0 "" \
+      "${RC_ID[$i]}" "${RC_LAST[$i]}" "${RC_ID[$i]}"
+    raw+=("${RC_SLOT[$i]}")
+  done
+
+  # Keep slots already claimed by either kind of row.  If two claim one, the
+  # first row wins; the other gets the first genuinely free slot below.
   for i in "${!SESSIONS[@]}"; do
     slot=${raw[$i]}
-    if [[ $slot =~ ^[0-9]+$ ]] && (( 10#$slot >= FIRST_SLOT )) && [[ -z ${ROW_AT[10#$slot]:-} ]]; then
-      slot=$(( 10#$slot )); ROW_AT[$slot]=$i; SLOT_OF[$i]=$slot
+    if [[ $slot =~ ^[0-9]{1,4}$ ]] && (( 10#$slot >= FIRST_SLOT )) && [[ -z ${ALL_AT[10#$slot]:-} ]]; then
+      slot=$(( 10#$slot )); ALL_AT[$slot]=$i; SLOT_OF[$i]=$slot
     else
       pending+=("$i")
     fi
   done
-  # sessions without a slot (new, or made outside olluter) get the first free ones
   slot=$FIRST_SLOT
   for i in ${pending[@]+"${pending[@]}"}; do
-    while [[ -n ${ROW_AT[$slot]:-} ]]; do slot=$(( slot + 1 )); done
-    ROW_AT[$slot]=$i; SLOT_OF[$i]=$slot
-    save_slot "${SESSIONS[$i]}" "$slot"
+    while [[ -n ${ALL_AT[$slot]:-} ]]; do slot=$(( slot + 1 )); done
+    ALL_AT[$slot]=$i; SLOT_OF[$i]=$slot
+    [[ ${S_LIVE[$i]} == 1 ]] && save_slot "${SESSIONS[$i]}" "$slot"
   done
   MAXSLOT=$(( FIRST_SLOT - 1 ))
-  for slot in "${!ROW_AT[@]}"; do (( slot > MAXSLOT )) && MAXSLOT=$slot; done
-  SNAPSHOT="${SESSIONS[*]}|${S_WINS[*]}|${S_ATT[*]}|${S_NOTE[*]}|${SLOT_OF[*]}"
+  for slot in "${!ALL_AT[@]}"; do (( slot > MAXSLOT )) && MAXSLOT=$slot; done
+
+  # Counts include lost records in Archived, as the filter does.
+  COUNT_ALL=${#SESSIONS[@]}; COUNT_ACTIVE=0; COUNT_NOT_ACTIVE=0; COUNT_ARCHIVED=0; LOST_COUNT=0
+  for i in "${!SESSIONS[@]}"; do
+    case ${S_STATE[$i]} in
+      active) COUNT_ACTIVE=$(( COUNT_ACTIVE + 1 )) ;;
+      notactive) COUNT_NOT_ACTIVE=$(( COUNT_NOT_ACTIVE + 1 )) ;;
+      lost) LOST_COUNT=$(( LOST_COUNT + 1 )); COUNT_ARCHIVED=$(( COUNT_ARCHIVED + 1 )) ;;
+      *) COUNT_ARCHIVED=$(( COUNT_ARCHIVED + 1 )) ;;
+    esac
+  done
+  # Array positions can change; follow the row itself so that a refresh never
+  # moves the highlight to another session. A first save gives a session its id,
+  # so the name is the fallback.
+  SELECTED=-1
+  select_key "$old_key" || select_key "name:$old_name" || { [[ -n $old_name ]] && select_name "$old_name"; }
+  filter_sessions
+}
+
+# Show only the rows that match the filter and the search. The search is a plain,
+# case-insensitive "contains": quoting $SEARCH keeps * ? [ ] literal.
+filter_sessions() {
+  local slot i match
+  ROW_AT=(); VISIBLE=0
+  shopt -s nocasematch
+  for slot in "${!ALL_AT[@]}"; do
+    i=${ALL_AT[$slot]}; match=1
+    case $FILTER in
+      active)    [[ ${S_STATE[$i]} == active ]] || match=0 ;;
+      notactive) [[ ${S_STATE[$i]} == notactive ]] || match=0 ;;
+      archived)  [[ ${S_LIVE[$i]} == 0 ]] || match=0 ;;
+    esac
+    if [[ -n $SEARCH ]]; then
+      [[ ${SESSIONS[$i]} == *"$SEARCH"* || ${S_NOTE[$i]} == *"$SEARCH"* ]] || match=0
+    fi
+    (( match )) && { ROW_AT[$slot]=$i; VISIBLE=$(( VISIBLE + 1 )); }
+  done
+  shopt -u nocasematch
+  clamp_selection
+}
+
+filtered() { [[ $FILTER != all || -n $SEARCH ]]; }
+
+set_row_slot() {  # row-index slot ; in tmux for a running session, on disk for a record
+  if [[ ${S_LIVE[$1]} == 1 ]]; then save_slot "${SESSIONS[$1]}" "$2"
+  else rec_set_field "${S_REC[$1]}" slot "$2"; fi
 }
 
 renumber() {  # squeeze slots back to FIRST_SLOT, FIRST_SLOT+1, ... keeping the order
   local slot next=$FIRST_SLOT i
   for (( slot = FIRST_SLOT; slot <= MAXSLOT; slot++ )); do
-    i=${ROW_AT[$slot]:-}
-    [[ -z $i ]] && continue
-    save_slot "${SESSIONS[$i]}" "$next"
+    i=${ALL_AT[$slot]:-}
+    [[ -n $i ]] || continue
+    (( slot != next )) && set_row_slot "$i" "$next"
     next=$(( next + 1 ))
   done
+  load_sessions
 }
 
-has_gaps() { (( ${#SESSIONS[@]} > 0 && MAXSLOT - FIRST_SLOT + 1 > ${#SESSIONS[@]} )); }
+has_gaps() { (( COUNT_ALL > 0 && MAXSLOT - FIRST_SLOT + 1 > COUNT_ALL )); }
 
 move_selection() {  # +1 / -1: next occupied slot, wrapping around
-  local n=${#SESSIONS[@]} slot step
-  (( n == 0 )) && return
+  local slot step
+  (( VISIBLE == 0 )) && return
   slot=${SLOT_OF[$SELECTED]:-$FIRST_SLOT}
   for (( step = 0; step <= MAXSLOT - FIRST_SLOT + 1; step++ )); do
     slot=$(( slot + $1 ))
@@ -302,53 +542,902 @@ move_selection() {  # +1 / -1: next occupied slot, wrapping around
   done
 }
 
-ago() {
-  local s=$(( $(date +%s) - $1 ))
-  if   (( s < 60 ));    then echo "just now"
-  elif (( s < 3600 ));  then echo "$(( s / 60 )) min ago"
-  elif (( s < 86400 )); then echo "$(( s / 3600 )) h ago"
-  elif (( s < 172800 )); then echo "1 day ago"
-  else                       echo "$(( s / 86400 )) days ago"
+ago() {  # ago epoch -> REPLY
+  local s=$(( NOW - $1 ))
+  if   (( $1 == 0 ));   then REPLY="at an unknown time"
+  elif (( s < 60 ));    then REPLY="just now"
+  elif (( s < 3600 ));  then REPLY="$(( s / 60 )) min ago"
+  elif (( s < 86400 )); then REPLY="$(( s / 3600 )) h ago"
+  elif (( s < 172800 )); then REPLY="1 day ago"
+  else                       REPLY="$(( s / 86400 )) days ago"
   fi
 }
 
-select_name() {  # move selection to a session by name, if it exists
+select_key() {  # select a row by its stable identity
   local i
-  for i in "${!SESSIONS[@]}"; do [[ ${SESSIONS[$i]} == "$1" ]] && { SELECTED=$i; return; }; done
+  [[ -n $1 ]] || return 1
+  for i in "${!SESSIONS[@]}"; do
+    [[ ${S_KEY[$i]} == "$1" ]] && { SELECTED=$i; return 0; }
+  done
+  return 1
 }
 
-clamp_selection() {  # make sure the highlight is on a real session
-  local n=${#SESSIONS[@]} slot
-  (( SELECTED >= 0 && SELECTED < n )) && return
+select_name() {  # select a row by name; running sessions come first in the list
+  local i
+  for i in "${!SESSIONS[@]}"; do [[ ${SESSIONS[$i]} == "$1" ]] && { SELECTED=$i; return 0; }; done
+  return 1
+}
+
+clamp_selection() {  # make sure the highlight is on a visible row
+  local slot
+  if (( SELECTED >= 0 && SELECTED < COUNT_ALL )); then
+    slot=${SLOT_OF[$SELECTED]}
+    [[ ${ROW_AT[$slot]:-} == "$SELECTED" ]] && return
+  fi
   SELECTED=0
-  for (( slot = FIRST_SLOT; slot <= MAXSLOT; slot++ )); do
-    [[ -n ${ROW_AT[$slot]:-} ]] && { SELECTED=${ROW_AT[$slot]}; return; }
+  for slot in "${!ROW_AT[@]}"; do SELECTED=${ROW_AT[$slot]}; return; done
+}
+
+# ====================================================================
+#  storage foundation: records on disk
+# ====================================================================
+# ----8<---- storage-helpers begin ----8<----
+#
+# Records live in ${XDG_STATE_HOME:-$HOME/.local/state}/olluter/records,
+# one file per session: <id>.rec (folder mode 700, files mode 600).
+#
+# Record format v1 (line-based text, never sourced or eval'd):
+#   * every line is "key=value"; the value is escaped so it fits on one
+#     line:  \ -> \\   newline -> \n   tab -> \t   carriage return -> \r
+#   * the first line must be exactly "format=1"
+#   * the last line must be "END <crc>", where <crc> is the cksum(1)
+#     checksum of everything before it
+#   * a record that fails any of these checks is damaged: it is skipped
+#     with a short warning and the other records are unaffected
+#   * keys olluter writes: id, name, note, slot, created, last_active,
+#     plus win=/pane=/screen= lines added by later versions
+#
+# Writers build the body with rec_line and hand it to rec_save, which
+# writes a temporary file in the same folder and renames it, so a record
+# on disk is always either the old version or the new one, never a mix.
+
+OLLUTER_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/olluter"
+OLLUTER_REC_DIR="$OLLUTER_STATE_DIR/records"
+OLLUTER_LOCK_DIR="$OLLUTER_STATE_DIR/lock"
+OLLUTER_LOCK_HELD=0
+
+state_init() {  # make sure the state folders exist with tight permissions
+  # the umask is changed in a subshell only: a tmux server started later by
+  # this process (new session, restore) must inherit the user's own umask
+  ( umask 077; mkdir -p "$OLLUTER_STATE_DIR" ) 2>/dev/null || return 1
+  chmod 700 "$OLLUTER_STATE_DIR" 2>/dev/null
+  ( umask 077; mkdir -p "$OLLUTER_REC_DIR" ) 2>/dev/null || return 1
+  chmod 700 "$OLLUTER_REC_DIR" 2>/dev/null
+  return 0
+}
+
+state_lock() {  # state_lock [timeout_seconds] -> 0 when the lock is ours
+  local limit=${1:-10} waited=0 pid now mtime
+  state_init || return 1
+  while true; do
+    if mkdir "$OLLUTER_LOCK_DIR" 2>/dev/null; then
+      # the real pid of this (sub)shell: $$ would name the menu, which may
+      # quit while its background save is still writing (bash 3.2 has no BASHPID)
+      pid=${BASHPID:-$(exec sh -c 'echo $PPID')}
+      printf '%s\n' "$pid" >"$OLLUTER_LOCK_DIR/pid" 2>/dev/null
+      OLLUTER_LOCK_HELD=1
+      return 0
+    fi
+    # a lock left by a dead process, or older than a minute, is stale
+    pid=$(head -n 1 "$OLLUTER_LOCK_DIR/pid" 2>/dev/null)
+    now=$(date +%s)
+    mtime=$(stat -c %Y "$OLLUTER_LOCK_DIR" 2>/dev/null || stat -f %m "$OLLUTER_LOCK_DIR" 2>/dev/null || echo "$now")
+    if [[ $mtime =~ ^[0-9]+$ ]] && (( now - mtime > 60 )); then
+      rm -rf "$OLLUTER_LOCK_DIR" 2>/dev/null; continue
+    fi
+    if [[ $pid =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null && ! ps -p "$pid" >/dev/null 2>&1; then
+      rm -rf "$OLLUTER_LOCK_DIR" 2>/dev/null; continue
+    fi
+    (( waited >= limit )) && return 1
+    sleep 1; waited=$(( waited + 1 ))
   done
 }
+
+state_unlock() {
+  [[ ${OLLUTER_LOCK_HELD:-0} == 1 ]] || return 0
+  rm -rf "$OLLUTER_LOCK_DIR" 2>/dev/null
+  OLLUTER_LOCK_HELD=0
+  return 0
+}
+
+rec_line() {  # rec_line key value -> "key=escaped-value" on stdout
+  local v=${2-}
+  v=${v//\\/\\\\}; v=${v//$'\n'/\\n}; v=${v//$'\r'/\\r}; v=${v//$'\t'/\\t}
+  printf '%s=%s\n' "$1" "$v"
+}
+
+rec_escape_stream() {  # text on stdin -> one escaped line (trailing blank lines dropped)
+  # the same escapes as rec_line, but fast for thousands of lines
+  LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/'$'\t''/\\t/g' -e 's/'$'\r''/\\r/g' | LC_ALL=C awk '
+    $0 == "" { blank++; next }
+    {
+      if (seen) printf "%s", "\\n"
+      while (blank > 0) { printf "%s", "\\n"; blank-- }
+      printf "%s", $0; seen = 1
+    }
+    END { print "" }'
+}
+
+# Linear in the length of the value. A sed line never contains a newline, so a
+# newline can stand in for an escaped backslash; then "\n" becomes a lone
+# backslash, and the last step swaps the two. So "\\n" is a backslash and an n.
+REC_UNESCAPE_SED='s/\\\\/\
+/g
+s/\\r/'$'\r''/g
+s/\\t/'$'\t''/g
+s/\\n/\\/g
+y/\\\n/\n\\/'
+
+rec_unescape() {  # rec_unescape "escaped-value" -> the real value on stdout
+  case ${1-} in *\\*) ;; *) printf '%s\n' "${1-}"; return ;; esac      # nothing to undo
+  printf '%s\n' "${1-}" | LC_ALL=C sed "$REC_UNESCAPE_SED"
+}
+
+rec_save() {  # rec_save id  ; body lines (from rec_line) on stdin
+  local id=$1 tmp crc
+  [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || { echo "olluter: bad record id: $id" >&2; return 1; }
+  state_init || return 1
+  tmp=$(mktemp "$OLLUTER_REC_DIR/.rec.XXXXXX" 2>/dev/null) || return 1
+  if ! cat >"$tmp" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+  crc=$(cksum <"$tmp" 2>/dev/null | awk '{print $1}')
+  if [[ -z $crc ]]; then rm -f "$tmp"; return 1; fi
+  printf 'END %s\n' "$crc" 2>/dev/null >>"$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp" 2>/dev/null
+  mv -f "$tmp" "$OLLUTER_REC_DIR/$id.rec"
+}
+
+rec_valid() {  # rec_valid file -> 0 when the record is whole and intact
+  local f=$1 first="" last crc
+  [[ -f $f && -r $f ]] || return 1
+  IFS= read -r first <"$f"
+  [[ $first == format=1 ]] || return 1
+  last=$(tail -n 1 "$f" 2>/dev/null | LC_ALL=C tr -d '\000')
+  [[ $last =~ ^END\ [0-9]+$ ]] || return 1
+  crc=$(sed '$d' "$f" | cksum 2>/dev/null)
+  [[ -n $crc && ${crc%% *} == "${last#END }" ]]
+}
+
+rec_meta() {  # rec_meta file -> M_NAME M_NOTE M_SLOT M_CREATED M_LAST M_STATUS M_PID M_START M_WINS
+  M_NAME=""; M_NOTE=""; M_SLOT=""; M_CREATED=0; M_LAST=0; M_STATUS=""; M_PID=""; M_START=""; M_WINS=0
+  {
+    IFS= read -r M_NAME; IFS= read -r M_NOTE; IFS= read -r M_SLOT; IFS= read -r M_CREATED; IFS= read -r M_LAST
+    IFS= read -r M_STATUS; IFS= read -r M_PID; IFS= read -r M_START; IFS= read -r M_WINS
+  } < <(LC_ALL=C awk '
+    /^win=/ { wins++; next }
+    /^(pane|screen)=/ { next }
+    { p = index($0, "="); if (p) { k = substr($0, 1, p - 1); if (!(k in v)) v[k] = substr($0, p + 1) } }
+    END {
+      n = split("name note slot created last_active status server_pid server_start", want, " ")
+      for (i = 1; i <= n; i++) print v[want[i]]
+      print wins + 0
+    }' "$1" 2>/dev/null)
+  [[ $M_NAME == *\\* ]] && M_NAME=$(rec_unescape "$M_NAME")
+  [[ $M_NOTE == *\\* ]] && M_NOTE=$(rec_unescape "$M_NOTE")
+  [[ $M_CREATED =~ ^[0-9]{1,15}$ ]] && M_CREATED=$(( 10#$M_CREATED )) || M_CREATED=0
+  [[ $M_LAST =~ ^[0-9]{1,15}$ ]] && M_LAST=$(( 10#$M_LAST )) || M_LAST=0
+  return 0
+}
+
+rec_read() {  # rec_read id [already-validated] -> the record body (without the END line)
+  local f="$OLLUTER_REC_DIR/$1.rec" checked=${2:-0}
+  if [[ $checked != 1 ]] && ! rec_valid "$f"; then
+    echo "olluter: skipping damaged record: $1" >&2
+    return 1
+  fi
+  sed '$d' "$f"
+}
+
+rec_field() {  # rec_field id key -> the unescaped value (empty is a value)
+  local body line
+  body=$(rec_read "$1") || return 1
+  line=$(printf '%s\n' "$body" | sed -n "s/^$2=//p" | head -n 1)
+  [[ -n $line ]] || return 1
+  rec_unescape "$line"
+}
+
+rec_list() {  # valid record ids, one per line; damaged ones are skipped
+  local f id
+  [[ -d $OLLUTER_REC_DIR ]] || return 0
+  for f in "$OLLUTER_REC_DIR"/*.rec; do
+    [[ -e $f ]] || continue
+    id=${f##*/}; id=${id%.rec}
+    if rec_valid "$f"; then printf '%s\n' "$id"
+    else echo "olluter: skipping damaged record: $id" >&2
+    fi
+  done
+}
+
+rec_set_field() {  # rec_set_field id key value ; changes one field, keeps the rest
+  # 0 = saved, 1 = could not be written, 2 = olluter is busy, 3 = the record is damaged or gone
+  local id=$1 key=$2 body line rc=0 mine=0
+  if [[ $OLLUTER_LOCK_HELD != 1 ]]; then state_lock 10 || return 2; mine=1; fi
+  if body=$(rec_read "$id" 2>/dev/null); then
+    line=$(rec_line "$key" "$3")
+    { printf 'format=1\n%s\n' "$line"
+      printf '%s\n' "$body" | LC_ALL=C sed -e 1d -e "/^$key=/d"; } | rec_save "$id" || rc=1
+  else rc=3; fi
+  (( mine )) && state_unlock
+  return $rc
+}
+
+rec_delete() {  # rec_delete id -> remove a record for good
+  local id=$1
+  [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  rm -f -- "$OLLUTER_REC_DIR/$id.rec" 2>/dev/null
+}
+
+new_session_id() {  # a fresh unique id for a session
+  printf 's%s%x%x' "$(date +%s)" "$(( ${RANDOM:-0} * 32768 + ${RANDOM:-0} ))" "$$"
+}
+
+session_id() {  # session name -> its stable id (made and stored on first use)
+  local name=$1 id
+  id=$(get_opt "$name" @olluter_id 2>/dev/null)
+  if [[ -z $id ]]; then
+    id=$(new_session_id)
+    set_opt "$name" @olluter_id "$id"
+  fi
+  printf '%s\n' "$id"
+}
+# ----8<---- storage-helpers end ----8<----
+
+# ====================================================================
+#  saving records (--save and the menu's quiet snapshots)
+# ====================================================================
+#
+# A record holds everything olluter can bring back later: name, note,
+# slot, created and last-active times, status, the tmux server identity
+# (pid and socket start time), and every window and pane with its index,
+# name, active flag, layout, folder, running command and the last 2000
+# lines of screen text (plain text, control characters removed).
+#
+# win=   index<TAB>name<TAB>active<TAB>layout
+# pane=  window_index<TAB>index<TAB>active<TAB>folder<TAB>program<TAB>full command line
+# screen=  window_index.index<TAB>screen text
+#
+# (TAB is safe inside these values: rec_line escapes it to \t.)
+#
+# Status: running = the session is alive on the server olluter saved it
+# on; archived = the same server is still up but the session ended;
+# lost = the server is gone or was replaced (e.g. a restart).
+
+OLLUTER_SAVE_EVERY="${OLLUTER_SAVE_EVERY:-30}"     # seconds between menu snapshots
+[[ $OLLUTER_SAVE_EVERY =~ ^[0-9]+$ ]] || OLLUTER_SAVE_EVERY=30
+
+SRV_PID=""; SRV_START=""
+
+tmux_alive() {  # 0 when a tmux server is running (never starts one)
+  have_tmux && tmux list-sessions >/dev/null 2>&1
+}
+
+server_start() {  # server_start socket -> SRV_START, when that server began
+  SRV_START=""
+  [[ -n $1 && -e $1 ]] && SRV_START=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null)
+  [[ $SRV_START =~ ^[0-9]+$ ]] || SRV_START=0
+}
+
+server_identity() {  # sets SRV_PID and SRV_START; returns 1 when no server runs
+  tmux_alive || return 1
+  SRV_PID=$(tmux display-message -p '#{pid}' 2>/dev/null)
+  [[ $SRV_PID =~ ^[0-9]+$ ]] || SRV_PID=0
+  server_start "$(tmux display-message -p '#{socket_path}' 2>/dev/null)"
+}
+
+clean_text() {  # strip control characters, keep tab and newline
+  LC_ALL=C tr -d '\000-\010\013\014\016-\037\177'
+}
+
+SAVE_SEEN=()     # ids saved during the current pass
+
+session_times() {  # session_times name -> sets T_CREATED and T_ACTIVE (epochs)
+  local name=$1 newest
+  # a restored session remembers when the original was created
+  T_CREATED=$(get_opt "$name" @olluter_created)
+  if [[ ! $T_CREATED =~ ^[0-9]+$ ]] || (( 10#$T_CREATED == 0 )); then
+    T_CREATED=$(tmux display-message -p -t "=$name:" '#{session_created}' 2>/dev/null)
+    [[ $T_CREATED =~ ^[0-9]+$ ]] || T_CREATED=0
+  fi
+  T_ACTIVE=$(tmux display-message -p -t "=$name:" '#{session_activity}' 2>/dev/null)
+  [[ $T_ACTIVE =~ ^[0-9]+$ ]] || T_ACTIVE=0
+  newest=$(session_activity "$name")       # output in any window counts too
+  (( newest > T_ACTIVE )) && T_ACTIVE=$newest
+  (( T_ACTIVE > 0 )) || T_ACTIVE=$(date +%s)
+}
+
+is_shell() {  # is_shell "command line" -> 0 for a plain, idle shell
+  case ${1##*/} in
+    bash|-bash|sh|-sh|zsh|-zsh|fish|-fish|ksh|-ksh|dash|-dash|ash|-ash|csh|-csh|tcsh|-tcsh|login|tmux) return 0 ;;
+    'bash -l'|'sh -l'|'zsh -l'|'fish -l'|'ksh -l'|'dash -l'|'bash -i'|'sh -i'|'zsh -i') return 0 ;;
+  esac
+  return 1
+}
+
+PROCS=""
+read_procs() {  # every process with its terminal, once per save (works on Linux and Mac)
+  PROCS=$(ps -ax -o tty=,stat=,args= 2>/dev/null | LC_ALL=C awk '$1 != "?" && $1 != "??" && $2 ~ /[+]/')
+}
+
+pane_command() {  # pane_command /dev/tty -> the full command in front there (empty = just a shell)
+  local tty=${1#/dev/} t st args
+  while read -r t st args; do
+    [[ $t == "$tty" && -n $args ]] || continue
+    is_shell "$args" && continue
+    printf '%s' "${args:0:400}" | clean_text | tr '\t\n' '  '
+    return
+  done <<<"$PROCS"
+}
+
+session_body() {  # session_body name id -> the whole record body on stdout
+  local name=$1 id=$2 widx wact wlayout wname pidx pact ptty pcmd ppath T_CREATED T_ACTIVE
+  session_times "$name"
+  printf 'format=1\n'
+  rec_line id "$id"
+  rec_line name "$name"
+  rec_line note "$(get_opt "$name" @olluter_note)"
+  rec_line slot "$(get_opt "$name" @olluter_slot)"
+  rec_line created "$T_CREATED"
+  rec_line last_active "$T_ACTIVE"
+  rec_line status "running"
+  rec_line server_pid "$SRV_PID"
+  rec_line server_start "$SRV_START"
+  while IFS='|' read -r widx wact wlayout wname; do
+    [[ -n $widx ]] || continue
+    rec_line win "$(printf '%s\t%s\t%s\t%s' "$widx" "$wname" "$wact" "$wlayout")"
+    while IFS='|' read -r pidx pact ptty; do
+      [[ -n $pidx ]] || continue
+      pcmd=$(tmux display-message -p -t "=$name:$widx.$pidx" '#{pane_current_command}' 2>/dev/null)
+      ppath=$(tmux display-message -p -t "=$name:$widx.$pidx" '#{pane_current_path}' 2>/dev/null)
+      rec_line pane "$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$widx" "$pidx" "$pact" "$ppath" "$pcmd" "$(pane_command "$ptty")")"
+      printf 'screen=%s\\t' "$widx.$pidx"
+      tmux capture-pane -p -S -2000 -t "=$name:$widx.$pidx" 2>/dev/null | clean_text | rec_escape_stream
+    done < <(tmux list-panes -t "=$name:$widx" -F '#{pane_index}|#{pane_active}|#{pane_tty}' 2>/dev/null)
+  done < <(tmux list-windows -t "=$name:" -F '#{window_index}|#{window_active}|#{window_layout}|#{window_name}' 2>/dev/null)
+}
+
+save_session_record() {  # save_session_record name  ; one live session -> record
+  local name=$1 id body
+  id=$(session_id "$name") || return 1
+  [[ -n $PROCS ]] || read_procs
+  body=$(session_body "$name" "$id")
+  # if the session ended while it was being read, the snapshot is incomplete:
+  # keep the previous good record instead of overwriting it
+  tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- "$name" || return 1
+  printf '%s\n' "$body" | rec_save "$id" || return 1
+  SAVE_SEEN+=("$id")
+  return 0
+}
+
+mark_record_archived() { rec_set_field "$1" status archived; }
+mark_record_running()  { rec_set_field "$1" status running; }
+
+save_all_records() {  # snapshot every running session; quiet by design
+  state_init || return 1
+  state_lock "${1:-0}" || return 0        # another writer is busy: skip this round
+  local rc=0 name rid
+  if server_identity; then
+    SAVE_SEEN=(); read_procs
+    while IFS= read -r name; do
+      [[ -n $name ]] || continue
+      # a session that ended meanwhile is no error; one that cannot be written is
+      save_session_record "$name" || { tmux has-session -t "=$name:" 2>/dev/null && rc=1; }
+    done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null)
+    # a session that ended while this same server stayed up becomes archived;
+    # records from a gone or replaced server are left alone (they are "lost")
+    for rid in $(rec_list); do
+      case " ${SAVE_SEEN[*]-} " in *" $rid "*) continue ;; esac
+      rec_meta "$OLLUTER_REC_DIR/$rid.rec"
+      # already archived, or an old record without a status: leave it alone
+      [[ $M_STATUS == running && "$M_PID $M_START" == "$SRV_PID $SRV_START" ]] || continue
+      mark_record_archived "$rid" || rc=1
+    done
+  fi
+  state_unlock
+  return $rc
+}
+
+schedule_save() {  # snapshot in the background so keypresses stay fast
+  # HUP is ignored so that leaving olluter (or losing the terminal) right after
+  # a change cannot stop the save halfway and leave its lock behind
+  ( trap - EXIT INT TERM WINCH; trap '' HUP
+    save_all_records 5 ) </dev/null >/dev/null 2>&1 &
+}
+
+record_status() {  # record_status id -> running | archived | lost
+  local id=$1 pid start rstat
+  rstat=$(rec_field "$id" status 2>/dev/null)
+  [[ -z $rstat ]] && { echo lost; return 0; }  # metadata predates status
+  pid=$(rec_field "$id" server_pid 2>/dev/null) || { echo lost; return 0; }
+  start=$(rec_field "$id" server_start 2>/dev/null)
+  server_identity || { echo lost; return 0; }
+  [[ "$SRV_PID $SRV_START" == "$pid $start" ]] || { echo lost; return 0; }
+  if tmux list-sessions -F '#{@olluter_id}' 2>/dev/null | grep -qxF "$id"; then
+    echo running
+  else
+    echo archived
+  fi
+}
+
+olluter_save_cli() {  # olluter --save : no terminal needed, quiet on success
+  trap - EXIT INT TERM
+  have_tmux || exit 0   # no tmux means no server: nothing to do
+  state_init || { echo "olluter: cannot create $OLLUTER_STATE_DIR" >&2; return 1; }
+  save_all_records 10 ||     # wait for a menu that is just saving
+    { echo "olluter: some sessions could not be saved in $OLLUTER_STATE_DIR" >&2; return 1; }
+}
+
+if [[ $OLLUTER_ACTION == save ]]; then
+  olluter_save_cli
+  exit $?
+fi
+
+# ====================================================================
+#  restoring records (--restore and the menu's "bring it back")
+# ====================================================================
+#
+# restore_record id brings ONE lost record back to life:
+#   * it never touches a running session: if the record's id is already
+#     running, or a running session already has its name, it is skipped
+#     with a short reason and nothing changes
+#   * it only restores records whose tmux server is gone (status lost);
+#     archived records are left alone
+#   * windows, panes, folders, names and the layout are recreated in the
+#     saved order, so tmux's base-index and pane-base-index are respected
+#     (olluter never hardcodes index numbers)
+#   * a folder that no longer exists falls back to $HOME and is reported
+#   * if the saved slot is taken, the next free slot is used
+#   * each pane shows its saved screen text and, if a command was running,
+#     a "Was running: <cmd> (not started again)" line, then a normal
+#     shell. olluter never starts or types the saved command: the text is
+#     written to a private file, and the pane's start command prints that
+#     file, removes it and becomes the user's shell.
+#   * everything is addressed by the ids tmux returns ($1, @1, %1), never by
+#     name, so odd names cannot hit another session
+#   * on any failure only the half-built session is closed again and the
+#     record is kept, so a retry can succeed later
+#
+# One line of plain English per record goes to stdout.
+
+OLLUTER_TEXT_DIR="$OLLUTER_STATE_DIR/restore"   # screen text waiting for its pane
+
+# Runs in each restored pane as: sh -c SCRIPT olluter FILE. A missing file is
+# fine: the pane still gets its shell.
+RESTORE_PANE_SH='cat -- "$1" 2>/dev/null; rm -f -- "$1"; [ -x "${SHELL:-}" ] || SHELL=/bin/sh; export SHELL; exec "$SHELL" -l'
+
+restore_textdir() {  # make the text folder, and drop files a crash left behind
+  ( umask 077; mkdir -p "$OLLUTER_TEXT_DIR" ) 2>/dev/null || return 1
+  [[ -L $OLLUTER_TEXT_DIR ]] && return 1
+  chmod 700 "$OLLUTER_TEXT_DIR" 2>/dev/null
+  # panes remove their own file; only files older than a day are leftovers
+  find "$OLLUTER_TEXT_DIR" -type f -name 'text.*' -mmin +1440 -exec rm -f -- {} + 2>/dev/null
+  return 0
+}
+
+split_tabs() {  # split_tabs text -> FIELDS[] ; empty fields are kept (read would drop them)
+  local rest=$1
+  FIELDS=()
+  while [[ $rest == *$'\t'* ]]; do
+    FIELDS+=("${rest%%$'\t'*}"); rest=${rest#*$'\t'}
+  done
+  FIELDS+=("$rest")
+}
+
+tmux_rename() {  # tmux_rename session|window id wanted-name session-id ; the name is kept verbatim
+  local kind=$1 id=$2 want=$3 sid=$4 now="" REPLY
+  tmux_arg "$want"
+  if [[ $want == *'#'* ]]; then
+    # tmux expands formats such as #h in a new name, but not inside the value
+    # of an option, so the name travels through a temporary option
+    tmux set-option -q -t "$sid:" @olluter_raw "$REPLY" 2>/dev/null
+    tmux "rename-$kind" -t "$id" '#{@olluter_raw}' 2>/dev/null
+    tmux set-option -q -u -t "$sid:" @olluter_raw 2>/dev/null
+    now=$(tmux display-message -p -t "$id" "#{${kind}_name}" 2>/dev/null)
+    [[ $now == "$want" ]] && return 0
+  fi
+  tmux "rename-$kind" -t "$id" -- "$REPLY" 2>/dev/null
+}
+
+rec_body_field() {  # rec_body_field body key -> unescaped value (empty if absent)
+  local line
+  line=$(printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1)
+  [[ -n $line ]] || return 0
+  rec_unescape "$line"
+}
+
+rec_screen_for() {  # rec_screen_for body win_index pane_index -> screen text (may be empty)
+  local line
+  line=$(printf '%s\n' "$1" | sed -n "s|^screen=$2\\.$3\\\\t||p" | head -n 1)
+  [[ -n $line ]] || return 0
+  rec_unescape "$line"
+}
+
+free_slot() {  # free_slot wanted -> a free slot number on stdout
+  local want=${1:-} slot used
+  used=$(tmux list-sessions -F '#{@olluter_slot}' 2>/dev/null)
+  if [[ $want =~ ^[0-9]+$ ]]; then slot=$(( 10#$want )); else slot=$FIRST_SLOT; fi
+  while printf '%s\n' "$used" | grep -qxF "$slot"; do slot=$(( slot + 1 )); done
+  printf '%s\n' "$slot"
+}
+
+restore_pane_args() {  # restore_pane_args pane-number ; restore_record's helper: sets dir and PSTART
+  local j=$1 REPLY
+  dir=$HOME; PSTART=()
+  if [[ -n $j ]]; then
+    dir=${P_DIR[$j]:-$HOME}
+    [[ -n ${P_TEXT[$j]:-} ]] && PSTART=(/bin/sh -c "$RESTORE_PANE_SH" olluter "${P_TEXT[$j]}")
+  fi
+  tmux_literal "$dir"          # tmux reads formats in the start folder too
+  tmux_arg "$REPLY"; dir=$REPLY
+}
+
+restore_record() {  # restore_record id [force] -> 0 restored, 1 skipped, 2 failed
+  # with force, an archived record may be rebuilt too (the menu offers that);
+  # a running session is never touched either way
+  local id=$1 force=${2:-} body name note slot created status saved_status line
+  local nwin i j first dir ids sid wid pid tf text was REPLY
+  local W_IDX=() W_NAME=() W_ACT=() W_LAYOUT=() W_REAL=()        # W_REAL: @ids
+  local P_WIN=() P_IDX=() P_ACT=() P_DIR=() P_CMD=() P_REAL=()   # P_REAL: %ids
+  local P_TEXT=() PSTART=() FIELDS=() RDIRS=() js=()
+  local nfail=0
+
+  body=$(rec_read "$id" 2>/dev/null) || { echo "Skipped a record: it is damaged and unreadable."; return 2; }
+  name=$(rec_body_field "$body" name)
+  note=$(rec_body_field "$body" note)
+  slot=$(rec_body_field "$body" slot)
+  created=$(rec_body_field "$body" created)
+  [[ -n $name ]] || { echo "Skipped record $id: it has no session name."; return 2; }
+  saved_status=$(rec_body_field "$body" status)
+
+  # --restore never brings back an archived record; the menu may, with force
+  if [[ $force != force ]]; then
+    if [[ $saved_status == archived ]]; then
+      echo "Skipped \"$name\": it is archived, not lost."
+      return 1
+    fi
+  fi
+
+  # never touch a running session, and never make a duplicate
+  if tmux list-sessions -F '#{@olluter_id}' 2>/dev/null | grep -qxF "$id"; then
+    echo "Skipped \"$name\": it is already running."; return 1
+  fi
+  if tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- "$name"; then
+    echo "Skipped \"$name\": a running session already uses that name. Rename one of them first."; return 1
+  fi
+  # without force, only records whose server is gone are restored
+  if [[ $force != force ]]; then
+    status=$(record_status "$id")
+    if [[ $status != lost ]]; then
+      echo "Skipped \"$name\": it is $status, not lost."; return 1
+    fi
+  fi
+
+  # read the saved windows (file order = saved order)
+  while IFS= read -r line; do
+    split_tabs "$(rec_unescape "${line#win=}")"
+    W_IDX+=("${FIELDS[0]}"); W_NAME+=("${FIELDS[1]:-}"); W_ACT+=("${FIELDS[2]:-}"); W_LAYOUT+=("${FIELDS[3]:-}")
+  done < <(printf '%s\n' "$body" | sed -n '/^win=/p')
+  nwin=${#W_IDX[@]}
+  (( nwin == 0 )) && { nwin=1; W_IDX=(0); W_NAME=("$name"); W_ACT=(1); W_LAYOUT=(""); }
+
+  # read the saved panes
+  while IFS= read -r line; do
+    split_tabs "$(rec_unescape "${line#pane=}")"
+    P_WIN+=("${FIELDS[0]}"); P_IDX+=("${FIELDS[1]:-}"); P_ACT+=("${FIELDS[2]:-}")
+    # the full command line when it was saved, else the program's name
+    P_DIR+=("${FIELDS[3]:-}"); P_CMD+=("${FIELDS[5]:-${FIELDS[4]:-}}")
+  done < <(printf '%s\n' "$body" | sed -n '/^pane=/p')
+
+  # folder fallbacks, remembered so each missing folder is reported once
+  for i in "${!P_DIR[@]}"; do
+    if [[ -z ${P_DIR[$i]} || ! -d ${P_DIR[$i]} ]]; then
+      [[ -n ${P_DIR[$i]} ]] && RDIRS+=("${P_DIR[$i]}")
+      P_DIR[$i]=$HOME
+    fi
+  done
+
+  # each pane's old screen text and what was running, in a private file that
+  # the pane itself prints and removes when it starts
+  restore_textdir || { echo "Could not restore \"$name\": its screen text could not be prepared. Its record was kept."; return 2; }
+  for j in "${!P_WIN[@]}"; do
+    text=$(rec_screen_for "$body" "${P_WIN[$j]}" "${P_IDX[$j]}")
+    # a plain idle shell is not a command worth reporting
+    was=${P_CMD[$j]}
+    is_shell "$was" && was=""
+    [[ -n $text || -n $was ]] || continue
+    tf=$(mktemp "$OLLUTER_TEXT_DIR/text.XXXXXX" 2>/dev/null) || continue   # mode 600
+    {
+      [[ -n $text ]] && printf '%s\n' "$text"
+      [[ -n $was ]] && printf 'Was running: %s (not started again)\n' "$was"
+    } >"$tf" 2>/dev/null
+    P_TEXT[$j]=$tf
+  done
+
+  # windows in saved order: the first one comes with the session, and each
+  # window's first pane comes with the window; split for every extra pane
+  sid=""
+  for (( i = 0; i < nwin; i++ )); do
+    js=()
+    for j in "${!P_WIN[@]}"; do [[ ${P_WIN[$j]} == "${W_IDX[$i]}" ]] && js+=("$j"); done
+    first=${js[0]:-}
+    restore_pane_args "$first"
+    if (( i == 0 )); then
+      # a "#" would be read as a tmux format here: such a name is set afterwards
+      if [[ $name == *'#'* ]]; then REPLY="olluter-restore-$$"; else tmux_arg "$name"; fi
+      ids=$(tmux new-session -d -P -F '#{session_id}|#{window_id}|#{pane_id}' -s "$REPLY" -c "$dir" ${PSTART[@]+"${PSTART[@]}"} 2>/dev/null)
+      sid=${ids%%|*}; ids=${ids#*|}
+      if [[ $sid != '$'* ]]; then
+        for tf in "${P_TEXT[@]}"; do rm -f -- "$tf"; done
+        echo "Could not restore \"$name\": tmux refused to create the session. Its record was kept."
+        return 2
+      fi
+      tmux set-option -q -t "$sid:" @olluter_id "$id" 2>/dev/null
+      if [[ $name == *'#'* ]]; then
+        tmux_rename session "$sid" "$name" "$sid" || { nfail=1; break; }
+      fi
+    else
+      ids=$(tmux new-window -d -P -F '#{window_id}|#{pane_id}' -t "$sid:" -c "$dir" ${PSTART[@]+"${PSTART[@]}"} 2>/dev/null)
+    fi
+    wid=${ids%%|*}; pid=${ids#*|}
+    [[ $wid == '@'* && $pid == '%'* ]] || { nfail=1; break; }
+    W_REAL[$i]=$wid
+    [[ -n $first ]] && P_REAL[$first]=$pid
+    tmux_rename window "$wid" "${W_NAME[$i]}" "$sid"
+
+    for j in "${js[@]:1}"; do
+      restore_pane_args "$j"
+      # splitting the newest pane keeps the saved pane order
+      pid=$(tmux split-window -d -P -F '#{pane_id}' -t "$pid" -c "$dir" ${PSTART[@]+"${PSTART[@]}"} 2>/dev/null)
+      [[ $pid == '%'* ]] || { nfail=1; break 2; }
+      P_REAL[$j]=$pid
+      tmux select-layout -t "$wid" tiled >/dev/null 2>&1      # room for the next split
+    done
+    # put the window back the way it was laid out
+    [[ -n ${W_LAYOUT[$i]} ]] && tmux select-layout -t "$wid" "${W_LAYOUT[$i]}" >/dev/null 2>&1
+    for j in "${js[@]}"; do
+      [[ ${P_ACT[$j]} == 1 ]] && { tmux select-pane -t "${P_REAL[$j]}" >/dev/null 2>&1; break; }
+    done
+  done
+
+  if (( nfail == 0 )); then
+    for (( i = 0; i < nwin; i++ )); do
+      [[ ${W_ACT[$i]} == 1 ]] && { tmux select-window -t "${W_REAL[$i]}" >/dev/null 2>&1; break; }
+    done
+    # olluter's own marks: note, slot, and when the original was created
+    if [[ -n $note ]]; then
+      tmux_arg "$note"; tmux set-option -q -t "$sid:" @olluter_note "$REPLY" 2>/dev/null
+    fi
+    slot=$(free_slot "$slot")
+    tmux set-option -q -t "$sid:" @olluter_slot "$slot" 2>/dev/null
+    if [[ $created =~ ^[0-9]+$ ]] && (( 10#$created > 0 )); then
+      tmux set-option -q -t "$sid:" @olluter_created "$created" 2>/dev/null
+    fi
+  else
+    # close only what this call created, by its id
+    tmux kill-session -t "$sid" >/dev/null 2>&1
+    for tf in "${P_TEXT[@]}"; do rm -f -- "$tf"; done
+    echo "Could not restore \"$name\": tmux refused part of the rebuild, so nothing was left behind. Its record was kept."
+    return 2
+  fi
+
+  # report
+  local msg="Restored \"$name\" in slot $slot: $nwin window$( ((nwin==1)) || echo s), ${#P_IDX[@]} pane$( ((${#P_IDX[@]}==1)) || echo s)."
+  if (( ${#RDIRS[@]} > 0 )); then
+    local seen="" d
+    for d in "${RDIRS[@]}"; do
+      case " $seen " in *" $d "*) continue ;; esac
+      seen+=" $d"
+      msg+=" Folder $d no longer exists, so its panes started in $HOME instead."
+    done
+  fi
+  echo "$msg"
+  return 0
+}
+
+olluter_restore_cli() {  # olluter --restore : no terminal needed
+  trap - EXIT INT TERM
+  if ! have_tmux; then
+    echo "olluter needs tmux to restore sessions, and tmux isn't installed." >&2
+    return 1
+  fi
+  state_init || { echo "olluter: cannot create $OLLUTER_STATE_DIR" >&2; return 1; }
+  state_lock 10 || { echo "olluter: another olluter is busy right now; try again in a moment." >&2; return 1; }
+  local id rc=0 n=0
+  for id in $(rec_list); do
+    restore_record "$id"
+    case $? in 2) rc=1 ;; esac
+    n=$(( n + 1 ))
+  done
+  (( n == 0 )) && echo "Nothing to restore: no saved records were found."
+  state_unlock
+  return $rc
+}
+
+if [[ $OLLUTER_ACTION == restore ]]; then
+  olluter_restore_cli
+  exit $?
+fi
+
+# ====================================================================
+#  automatic saving (--autosave on | off | status)
+# ====================================================================
+# "on" runs "olluter --save" every 5 minutes with a timer of your own user
+# account: systemd where that works, cron otherwise (a Mac, for example).
+# Nothing here needs or uses administrator rights. OLLUTER_AUTOSAVE=cron or
+# OLLUTER_AUTOSAVE=systemd picks one by hand.
+
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+CRON_MARK="# olluter autosave"
+
+autosave_self() {  # REPLY = the full path of this script
+  REPLY=$0
+  [[ $REPLY == */* ]] || REPLY=$(type -P -- "$REPLY")
+  REPLY="$(cd "$(dirname -- "$REPLY")" 2>/dev/null && pwd)/${REPLY##*/}"
+  [[ -f $REPLY ]]
+}
+
+autosave_vars() {  # AS_VARS = the settings a timer would otherwise not know
+  local bindir; bindir=$(dirname -- "$(type -P tmux 2>/dev/null || echo /usr/bin/tmux)")
+  AS_VARS=("PATH=$bindir:/usr/local/bin:/usr/bin:/bin")
+  [[ -n ${TMUX_TMPDIR:-} ]] && AS_VARS+=("TMUX_TMPDIR=$TMUX_TMPDIR")
+  [[ -n ${XDG_STATE_HOME:-} ]] && AS_VARS+=("XDG_STATE_HOME=$XDG_STATE_HOME")
+  return 0
+}
+
+unit_quote() {  # text -> REPLY, as one quoted word in a systemd unit
+  local v=$1
+  v=${v//\\/\\\\}; v=${v//\"/\\\"}; v=${v//%/%%}
+  REPLY="\"$v\""
+}
+cron_quote() {  # text -> REPLY, as one shell word in a crontab ("%" is special there)
+  local v=$1 q="'\\''"
+  v=${v//\'/$q}; v=${v//%/\\%}
+  REPLY="'$v'"
+}
+
+systemd_works() { type -P systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }
+
+cron_read() {  # CRON_NOW = the crontab without olluter's line ; CRON_HAD = 1 when it was there
+  local all err rc
+  CRON_NOW=""; CRON_HAD=0
+  type -P crontab >/dev/null 2>&1 || return 1
+  all=$(crontab -l 2>/dev/null); rc=$?
+  if (( rc != 0 )); then
+    # only "there is no crontab yet" may be treated as an empty one: anything
+    # else could make us overwrite a crontab we were unable to read
+    err=$(LC_ALL=C crontab -l 2>&1 >/dev/null)
+    case $err in *"no crontab"*|*"No such file"*) return 0 ;; *) return 1 ;; esac
+  fi
+  [[ $all == *"$CRON_MARK"* ]] && CRON_HAD=1
+  CRON_NOW=$(printf '%s\n' "$all" | grep -vF -- "$CRON_MARK")
+  return 0
+}
+
+cron_write() {  # cron_write "text" ; an empty text leaves an empty crontab
+  if [[ -n $1 ]]; then printf '%s\n' "$1" | crontab -; else crontab - </dev/null; fi
+}
+
+autosave_off_systemd() {  # 0 = removed, 1 = there was nothing, 2 = could not be removed
+  [[ -e $UNIT_DIR/olluter-save.timer || -e $UNIT_DIR/olluter-save.service ]] || return 1
+  systemctl --user disable --now olluter-save.timer >/dev/null 2>&1
+  rm -f -- "$UNIT_DIR/olluter-save.timer" "$UNIT_DIR/olluter-save.service" || return 2
+  systemctl --user daemon-reload >/dev/null 2>&1
+  return 0
+}
+
+autosave_off_cron() {  # same answers as autosave_off_systemd
+  cron_read || { type -P crontab >/dev/null 2>&1 && return 2; return 1; }
+  (( CRON_HAD )) || return 1
+  cron_write "$CRON_NOW" || return 2
+}
+
+autosave_on() {
+  local how=${OLLUTER_AUTOSAVE:-auto} self v exec_line env_lines="" line REPLY
+  autosave_self || { echo "olluter: cannot find where olluter is installed." >&2; return 1; }
+  self=$REPLY
+  case $how in
+    systemd) systemd_works || { echo "olluter: your systemd user timers are not available here. Try: OLLUTER_AUTOSAVE=cron olluter --autosave on" >&2; return 1; } ;;
+    cron) ;;
+    *) if systemd_works; then how=systemd; else how=cron; fi ;;
+  esac
+  autosave_vars
+  if [[ $how == systemd ]]; then
+    unit_quote "$self"; exec_line="${REPLY//\$/\$\$} --save"
+    for v in "${AS_VARS[@]}"; do unit_quote "$v"; env_lines+="Environment=$REPLY"$'\n'; done
+    mkdir -p "$UNIT_DIR" || return 1
+    printf '%s\n' "[Unit]" "Description=Save olluter session records" "" "[Service]" "Type=oneshot" \
+      "${env_lines%$'\n'}" "ExecStart=$exec_line" >"$UNIT_DIR/olluter-save.service" || return 1
+    printf '%s\n' "[Unit]" "Description=Save olluter session records every 5 minutes" "" "[Timer]" \
+      "OnActiveSec=1min" "OnUnitActiveSec=5min" "" "[Install]" "WantedBy=timers.target" \
+      >"$UNIT_DIR/olluter-save.timer" || return 1
+    if ! systemctl --user daemon-reload || ! systemctl --user enable --now olluter-save.timer 2>/dev/null; then
+      autosave_off_systemd
+      echo "olluter: systemd refused the timer, so nothing was set up. Try: OLLUTER_AUTOSAVE=cron olluter --autosave on" >&2
+      return 1
+    fi
+    autosave_off_cron                                   # never two at once
+    echo "Automatic saving is on: every 5 minutes, with a systemd timer of your own account."
+    if [[ $(loginctl show-user "$(id -un)" -p Linger 2>/dev/null) == Linger=no ]]; then
+      echo "It pauses while you are logged out. To keep it going, run once:  sudo loginctl enable-linger $(id -un)"
+    fi
+  else
+    if ! cron_read; then
+      echo "olluter: cron is not available, or your crontab could not be read. Nothing was changed." >&2; return 1
+    fi
+    line="*/5 * * * *"
+    for v in "${AS_VARS[@]}"; do cron_quote "${v#*=}"; line+=" ${v%%=*}=$REPLY"; done
+    cron_quote "$self"; line+=" $REPLY --save >/dev/null 2>&1 $CRON_MARK"
+    cron_write "${CRON_NOW:+$CRON_NOW$'\n'}$line" || { echo "olluter: your crontab could not be changed." >&2; return 1; }
+    autosave_off_systemd
+    echo "Automatic saving is on: every 5 minutes, with one line in your crontab."
+  fi
+  echo "Turn it off with:  olluter --autosave off"
+  return 0
+}
+
+autosave_off() {
+  local a b
+  autosave_off_systemd; a=$?
+  autosave_off_cron; b=$?
+  if (( a == 2 || b == 2 )); then echo "olluter: automatic saving could not be removed completely." >&2; return 1; fi
+  if (( a == 1 && b == 1 )); then echo "Automatic saving was not on."
+  else echo "Automatic saving is off. Your saved records are kept."; fi
+  return 0
+}
+
+autosave_status() {
+  if [[ -e $UNIT_DIR/olluter-save.timer ]]; then echo "Automatic saving is on (systemd timer, every 5 minutes)."
+  elif cron_read && (( CRON_HAD )); then echo "Automatic saving is on (cron, every 5 minutes)."
+  else echo "Automatic saving is off. Turn it on with:  olluter --autosave on"; fi
+}
+
+if [[ $OLLUTER_ACTION == autosave ]]; then
+  trap - EXIT INT TERM
+  case $AUTOSAVE_WANT in on) autosave_on ;; off) autosave_off ;; *) autosave_status ;; esac
+  exit $?
+fi
 
 # ====================================================================
 #  state
 # ====================================================================
-MODE=list          # list | action | confirm | prompt | help | move
-MOVE_NAME=""; MV_NAMES=(); MV_SLOTS=()
+MODE=list          # list | search | action | confirm | prompt | help | move
+MOVE_NAME=""; MOVE_KEY=""; MV_KEYS=(); MV_SLOTS=()
 SELECTED=0
-ACTION=0           # 0 Open, 1 Rename, 2 Edit note, 3 Close, 4 Back
-ACTION_COUNT=5
-TARGET=""          # name of the session the action/confirm screen is about
-CONFIRM=0          # 0 = "Yes, close it" highlighted, 1 = "Cancel"
+ACTION=0           # which button of the actions menu is highlighted
+ACTIONS=()         # its buttons, as "key|label|what"
+TARGET=""; TARGET_KEY=""; TARGET_LIVE=1; TARGET_ID=""     # the row the actions are about
+CONFIRM=1          # 0 = Yes, 1 = No (safe default)
+CONFIRM_KIND=close # close | archive | remove
 TYPED=""
 FLASH=""
-LIST_TOP=0         # first visible slot row (the list scrolls)
+LIST_TOP=0         # first visible row (the list scrolls)
 LIST_MORE=""
+HELP_TOP=0
 PROMPT_TITLE=""; PROMPT_HELP=""
+LAST_OUT=""        # what is on the screen now: an unchanged screen is not printed again
 
 # ====================================================================
-#  text helpers
+#  text helpers (they answer in REPLY: starting a process per cell is slow)
 # ====================================================================
+rep() {  # rep character count -> REPLY
+  REPLY=""
+  (( $2 > 0 )) || return 0
+  printf -v REPLY '%*s' "$2" ''
+  [[ $1 == ' ' ]] || REPLY=${REPLY// /$1}
+}
+
 padr() {  # padr "text" width  -> REPLY  (pads with spaces; counts characters, not bytes)
-  local t=$1 n=$(( $2 - ${#1} ))
-  (( n > 0 )) && t+=$(repeat ' ' "$n")
-  REPLY=$t
+  local t=$1
+  rep ' ' $(( $2 - ${#t} ))
+  REPLY=$t$REPLY
 }
 
 trunc() {  # trunc "text" width  -> REPLY
@@ -359,6 +1448,11 @@ trunc() {  # trunc "text" width  -> REPLY
   else
     REPLY=$t
   fi
+}
+
+plain() {  # plain "text" -> REPLY ; without UTF-8, accents become "?" instead of rubbish
+  REPLY=$1
+  (( UTF )) || REPLY=${REPLY//[^ -~]/?}
 }
 
 wrap_text() {  # wrap_text "text" width  -> WRAP[]
@@ -379,6 +1473,17 @@ wrap_text() {  # wrap_text "text" width  -> WRAP[]
   [[ -n $line ]] && WRAP+=("$line")
 }
 
+# Emoji and Chinese/Japanese/Korean characters are two cells wide, which bash
+# cannot count, so previews show ".." for them. Invisible joiners are dropped.
+W4=$'[\xf0-\xf4][\x80-\xbf][\x80-\xbf][\x80-\xbf]'; W3=$'[\xe3-\xed][\x80-\xbf][\x80-\xbf]'
+JOINERS=$'s/\xe2\x80\x8d//g;s/\xef\xb8\x8f//g'
+preview_filter() {  # screen text on stdin -> its last lines, safe to show in a panel
+  LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C awk '
+    { gsub(/\t/, "    "); l[NR % 80] = $0; if ($0 ~ /[^ ]/) last = NR }
+    END { for (i = (last > 40 ? last - 39 : 1); i <= last; i++) print l[i % 80] }' |
+    LC_ALL=C sed -e "$JOINERS" -e "s/$W4/../g" -e "s/$W3/../g"
+}
+
 # ====================================================================
 #  boxes
 # ====================================================================
@@ -386,378 +1491,515 @@ top_border() {  # width title [right]  -> REPLY
   local w=$1 t=" $2 " r=${3:+ $3 } fill
   fill=$(( w - 4 - ${#t} - ${#r} ))
   if (( fill < 1 )); then r=""; fill=$(( w - 4 - ${#t} )); fi
-  (( fill < 0 )) && fill=0
-  REPLY="$FAINT$TL$HZ$RST$ACC$BOLD$t$RST$FAINT$(repeat "$HZ" "$fill")$RST$DIM$r$RST$FAINT$HZ$TR$RST"
+  rep "$HZ" "$fill"
+  REPLY="$FAINT$TL$HZ$RST$ACC$BOLD$t$RST$FAINT$REPLY$RST$DIM$r$RST$FAINT$HZ$TR$RST"
 }
 bottom_border() {  # width [label]  -> REPLY
-  local w=$1 l=${2:+ $2 } fill
-  if [[ -n $l ]]; then
-    fill=$(( w - 4 - ${#l} )); (( fill < 0 )) && fill=0
-    REPLY="$FAINT$BL$HZ$RST$DIM$l$RST$FAINT$(repeat "$HZ" "$fill")$HZ$BR$RST"
-  else
-    REPLY="$FAINT$BL$(repeat "$HZ" $(( w - 2 )))$BR$RST"
-  fi
+  local w=$1 l=${2:+ $2 }
+  rep "$HZ" $(( w - 4 - ${#l} ))
+  REPLY="$FAINT$BL$HZ$RST$DIM$l$RST$FAINT$REPLY$HZ$BR$RST"
 }
-box_row() {  # visible-text coloured-text inner-width  -> REPLY
-  local pad=$(( $3 - ${#1} )); (( pad < 0 )) && pad=0
-  REPLY="$FAINT$VT$RST $2$(repeat ' ' "$pad") $FAINT$VT$RST"
+box_row() {  # visible-text coloured-text inner-width first-column -> REPLY
+  # the right edge goes to a fixed column, so an unusually wide character in a
+  # name can never push it out of line
+  rep ' ' $(( $3 - ${#1} ))
+  REPLY="$FAINT$VT$RST $2$REPLY $ESC[$(( $4 + $3 + 3 ))G$FAINT$VT$RST"
 }
 
-LROWS=0; RROWS=0; KROWS=0
+LROWS=0; RROWS=0
 ladd() { LVIS[LROWS]=$1; LFAN[LROWS]=$2; LROWS=$(( LROWS + 1 )); }
 radd() { RVIS[RROWS]=$1; RFAN[RROWS]=$2; RROWS=$(( RROWS + 1 )); }
-kadd() { KVIS[KROWS]=$1; KFAN[KROWS]=$2; KROWS=$(( KROWS + 1 )); }
+rtext() {  # rtext "text" colour ; wrapped into the right panel
+  local t
+  wrap_text "$1" "$INNER_R"
+  for t in ${WRAP[@]+"${WRAP[@]}"}; do radd "$t" "$2$t$RST"; done
+}
+
+state_style() {  # state -> SC (colour), SI (icon), SS (short text)
+  case $1 in
+    active)    SC=$OK;    SI=$ICON_ON;   SS="Active" ;;
+    notactive) SC=$WARN;  SI=$ICON_OFF;  SS="Not active" ;;
+    archived)  SC=$DIM;   SI=$ICON_ARCH; SS="Archived" ;;
+    *)         SC=$BAD;   SI=$ICON_LOST; SS="Not running" ;;
+  esac
+}
 
 # ====================================================================
 #  left panel: the session list
 # ====================================================================
+filter_piece() {  # label count filter-name ; adds one part of the filter line
+  local t="$1 $2"
+  if [[ $FILTER == "$3" ]]; then BAR+="[$t]"; BARF+="$ACC$BOLD[$t]$RST"
+  else BAR+=" $t "; BARF+="$DIM $t $RST"; fi
+}
+
 build_list_panel() {  # needs INNER_L and LH
   LVIS=(); LFAN=(); LROWS=0; LIST_MORE=""
-  local n=${#SESSIONS[@]} namew=$(( INNER_L - 17 )) r slot i name wb ni ai vis fan hl row total last
-  (( namew < 6 )) && namew=6
-  if (( n == 0 )); then
-    ladd "No sessions yet." "${BOLD}No sessions yet.$RST"
-    ladd "" ""
-    ladd "Press n to create your first one." "${DIM}Press ${RST}${ACC}${BOLD}n${RST}${DIM} to create your first one.$RST"
+  local r slot i vis fan hl row=0 total last name namew extra room mark wins SC SI SS REPLY BAR="" BARF=""
+  local slots=()
+  if (( INNER_L >= 49 )); then
+    filter_piece All "$COUNT_ALL" all; filter_piece Active "$COUNT_ACTIVE" active
+    filter_piece "Not active" "$COUNT_NOT_ACTIVE" notactive; filter_piece Archived "$COUNT_ARCHIVED" archived
+  else
+    case $FILTER in
+      all) filter_piece All "$COUNT_ALL" all ;; active) filter_piece Active "$COUNT_ACTIVE" active ;;
+      notactive) filter_piece "Not active" "$COUNT_NOT_ACTIVE" notactive ;;
+      *) filter_piece Archived "$COUNT_ARCHIVED" archived ;;
+    esac
+    BAR+=" (f changes)"; BARF+="$DIM (f changes)$RST"
+  fi
+  ladd "$BAR" "$BARF"
+  if [[ -n $SEARCH || $MODE == search ]]; then
+    plain "$SEARCH"; trunc "$REPLY" $(( INNER_L - 10 )); name=$REPLY
+    [[ $MODE == search ]] && name+=_
+    ladd " Search: $name" "$DIM Search: $RST$ACC$BOLD$name$RST"
+  fi
+  if (( LOST_COUNT > 0 )); then
+    vis=" Not running since restart: $LOST_COUNT"
+    if (( INNER_L >= 50 )); then fan="$BAD$vis$RST   $ACC${BOLD}g$RST brings all back"; vis+="   g brings all back"
+    else fan="$BAD$vis$RST  $ACC${BOLD}g$RST all"; vis+="  g all"; fi
+    ladd "$vis" "$fan"
+  fi
+  if (( DAMAGED_COUNT > 0 )); then
+    vis=" $DAMAGED_COUNT damaged record$( ((DAMAGED_COUNT==1)) || echo s) skipped"
+    ladd "$vis" "$WARN$vis$RST"
+  fi
+  ladd "" ""
+  if (( VISIBLE == 0 )); then
+    if [[ -n $SEARCH ]]; then
+      ladd " No sessions match this search." " ${BOLD}No sessions match this search.$RST"
+      ladd " Esc clears it. / changes it." " $ACC${BOLD}Esc$RST$DIM clears it. $RST$ACC$BOLD/$RST$DIM changes it.$RST"
+    elif [[ $FILTER != all ]]; then
+      ladd " No sessions match this view." " ${BOLD}No sessions match this view.$RST"
+      ladd " f shows the next view." " $ACC${BOLD}f$RST$DIM shows the next view.$RST"
+    else
+      ladd " No sessions yet." " ${BOLD}No sessions yet.$RST"
+      ladd " Press n to create your first one." " ${DIM}Press $RST$ACC${BOLD}n$RST$DIM to create your first one.$RST"
+    fi
     return
   fi
-  total=$(( MAXSLOT - FIRST_SLOT + 1 ))
+  # A filtered view lists only its matching rows, never the free slots.
+  if filtered; then slots=("${!ROW_AT[@]}")
+  else for (( slot = FIRST_SLOT; slot <= MAXSLOT; slot++ )); do slots+=("$slot"); done; fi
+  total=${#slots[@]}
   if [[ -n $TYPED ]]; then hl=$(( 10#$TYPED )); else hl=${SLOT_OF[$SELECTED]}; fi
-  row=$(( hl - FIRST_SLOT ))
+  for (( r = 0; r < total; r++ )); do (( slots[r] == hl )) && { row=$r; break; }; done
+  room=$(( LH - LROWS )); (( room < 1 )) && room=1
   (( row < LIST_TOP )) && LIST_TOP=$row
-  (( row >= LIST_TOP + LH )) && LIST_TOP=$(( row - LH + 1 ))
-  (( LIST_TOP > total - LH )) && LIST_TOP=$(( total - LH ))
+  (( row >= LIST_TOP + room )) && LIST_TOP=$(( row - room + 1 ))
+  (( LIST_TOP > total - room )) && LIST_TOP=$(( total - room ))
   (( LIST_TOP < 0 )) && LIST_TOP=0
-  last=$(( LIST_TOP + LH )); (( last > total )) && last=$total
+  last=$(( LIST_TOP + room )); (( last > total )) && last=$total
+  # pointer 2 + number 2 + gap 2 + NAME + gap 1 + note/in-use marks 3 + [windows 7] + state 13
+  extra=23; (( INNER_L >= 48 )) && extra=30
+  namew=$(( INNER_L - extra ))
   for (( r = LIST_TOP; r < last; r++ )); do
-    slot=$(( FIRST_SLOT + r )); i=${ROW_AT[$slot]:-}
+    slot=${slots[$r]}; i=${ROW_AT[$slot]:-}
     if [[ -z $i ]]; then                                  # a free slot, kept open on purpose
       if (( slot == hl )); then
-        vis=$(printf '%s %2d  %s' "$PTR" "$slot" "(free)  Enter starts a session here")
-        trunc "$vis" "$INNER_L"; vis=$REPLY
-        vis=$vis$(repeat ' ' $(( INNER_L - ${#vis} )))
-        ladd "$vis" "$SEL$vis$RST"
+        printf -v vis '%s %2d  %s' "$PTR" "$slot" "(free)  Enter starts a session"
+        padr "$vis" "$INNER_L"; ladd "$REPLY" "$SEL$REPLY$RST"
       else
-        vis=$(printf '  %2d  %s' "$slot" "(free)")
-        ladd "$vis" "$FAINT$vis$RST"
+        printf -v vis '  %2d  %s' "$slot" "(free)"; ladd "$vis" "$FAINT$vis$RST"
       fi
       continue
     fi
-    name=${SESSIONS[$i]}; trunc "$name" "$namew"; padr "$REPLY" "$namew"; name=$REPLY
-    wb="${S_WINS[$i]} win"
-    ni=" "; [[ ${S_NOTE[$i]} == 1 ]] && ni=$NOTE_ICON
-    ai=" "; [[ ${S_ATT[$i]} != 0 ]] && ai=$DOT
+    state_style "${S_STATE[$i]}"
+    plain "${SESSIONS[$i]}"; trunc "$REPLY" "$namew"; padr "$REPLY" "$namew"; name=$REPLY
+    mark=" "; [[ -n ${S_NOTE[$i]} ]] && mark=$NOTE_ICON
+    if [[ ${S_ATT[$i]} != 0 ]]; then mark+=$DOT; else mark+=" "; fi
+    wins=""
+    if (( extra == 30 )); then
+      printf -v wins '%2d win ' "${S_WINS[$i]}"; [[ ${#wins} == 7 ]] || wins="99+win "
+    fi
+    printf -v vis '%2d  ' "$slot"
+    padr "$SI $SS" 13; SS=$REPLY
     if (( slot == hl )); then
-      if [[ $MODE == move ]]; then
-        vis=$(printf '%s %2d  %s %6s %s %s' "$MOVEP" "$slot" "$name" "$wb" "$ni" "$ai")
-        vis=$vis$(repeat ' ' $(( INNER_L - ${#vis} )))
-        ladd "$vis" "$MOVEC$BOLD$vis$RST"
-      else
-        vis=$(printf '%s %2d  %s %6s %s %s' "$PTR" "$slot" "$name" "$wb" "$ni" "$ai")
-        vis=$vis$(repeat ' ' $(( INNER_L - ${#vis} )))
-        ladd "$vis" "$SEL$BOLD$vis$RST"
-      fi
+      vis="$PTR $vis$name $mark $wins$SS"
+      if [[ $MODE == move ]]; then ladd "$vis" "$MOVEC$BOLD$vis$RST"; else ladd "$vis" "$SEL$BOLD$vis$RST"; fi
     else
-      vis=$(printf '  %2d  %s %6s %s %s' "$slot" "$name" "$wb" "$ni" "$ai")
-      fan=$(printf '  %s%2d%s  %s %s%6s%s %s%s%s %s%s%s' "$BOLD" "$slot" "$RST" "$name" "$DIM" "$wb" "$RST" "$ACC" "$ni" "$RST" "$OK" "$ai" "$RST")
-      ladd "$vis" "$fan"
+      fan="  $DIM$vis$RST"
+      if [[ ${S_LIVE[$i]} == 1 ]]; then fan+=$name; else fan+=$DIM$name$RST; fi
+      ladd "  $vis$name $mark $wins$SS" "$fan $ACC$mark$RST $DIM$wins$RST$SC$SS$RST"
     fi
   done
-  if (( LIST_TOP > 0 || last < total )); then
-    (( LIST_TOP > 0 )) && LIST_MORE="$UP $LIST_TOP more"
-    (( last < total )) && LIST_MORE="${LIST_MORE:+$LIST_MORE   }$DOWN $(( total - last )) more"
-  fi
+  (( LIST_TOP > 0 )) && LIST_MORE="$UP $LIST_TOP more"
+  (( last < total )) && LIST_MORE="${LIST_MORE:+$LIST_MORE   }$DOWN $(( total - last )) more"
 }
 
 # ====================================================================
-#  right panel: details and the editable note
+#  right panel: details, the note, and the end of the last screen
 # ====================================================================
+D_KEY=""; D_WINS=(); D_DIR=""; D_CMD=""; D_SCREEN=()
+
+live_details() {  # live_details $id ; asks tmux once
+  local line part=info
+  D_KEY=""; D_WINS=(); D_DIR=""; D_CMD=""; D_SCREEN=()
+  while IFS= read -r line; do
+    if [[ $part == screen ]]; then D_SCREEN+=("$line"); continue; fi
+    case $line in
+      'W|'*) D_WINS+=("${line#W|}") ;;
+      'C|'*) D_CMD=${line#C|} ;;
+      'D|'*) D_DIR=${line#D|}; part=screen ;;
+    esac
+  done < <(tmux list-windows -t "$1:" -F 'W|#{window_index}|#{window_active}|#{window_name}' \; \
+             display-message -p -t "$1:" 'C|#{pane_current_command}' \; \
+             display-message -p -t "$1:" 'D|#{pane_current_path}' \; \
+             capture-pane -p -t "$1:" 2>/dev/null | preview_filter)
+  is_shell "$D_CMD" && D_CMD=""
+}
+
+saved_details() {  # saved_details record-id ; reads the record once and remembers it
+  local id=$1 i sig="" body line win="" pane="" FIELDS=()
+  for i in "${!RC_ID[@]}"; do [[ ${RC_ID[$i]} == "$id" ]] && sig=${RC_SIG[$i]}; done
+  [[ "$sig" == "$D_KEY" ]] && return
+  D_KEY=$sig; D_WINS=(); D_DIR=""; D_CMD=""; D_SCREEN=()
+  body=$(rec_read "$id" 1 2>/dev/null) || return
+  while IFS= read -r line; do
+    split_tabs "$(rec_unescape "${line#*=}")"
+    case $line in
+      win=*)
+        D_WINS+=("${FIELDS[0]}|${FIELDS[2]:-}|${FIELDS[1]:-}")
+        [[ -z $win || ${FIELDS[2]:-} == 1 ]] && win=${FIELDS[0]} ;;
+      pane=*)
+        [[ ${FIELDS[0]} == "$win" ]] || continue
+        if [[ -z $pane || ${FIELDS[2]:-} == 1 ]]; then
+          pane=${FIELDS[1]:-}; D_DIR=${FIELDS[3]:-}; D_CMD=${FIELDS[5]:-${FIELDS[4]:-}}
+        fi ;;
+    esac
+  done < <(printf '%s\n' "$body" | sed -n '/^win=/p'; printf '%s\n' "$body" | sed -n '/^pane=/p')
+  is_shell "$D_CMD" && D_CMD=""
+  while IFS= read -r line; do D_SCREEN+=("$line"); done \
+    < <(rec_screen_for "$body" "$win" "$pane" | preview_filter)
+}
+
+rfield() {  # rfield label text ; one "label  text" line
+  local l REPLY
+  [[ -n $2 ]] || return 0
+  padr "$1" 9; l=$REPLY; plain "$2"; trunc "$REPLY" $(( INNER_R - 9 ))
+  radd "$l$REPLY" "$DIM$l$RST$REPLY"
+}
+
 build_detail_panel() {  # needs INNER_R, RH, COMPACT
   RVIS=(); RFAN=(); RROWS=0
-  local n=${#SESSIONS[@]} i name w=$INNER_R t hl note meta wl wi wa wn shown=0 total_w wnames=""
-  if (( n == 0 )); then
-    radd "Welcome!" "${BOLD}${ACC}Welcome!$RST"
-    radd "" ""
-    wrap_text "A session is a terminal that keeps running in the background, even after you disconnect. Press n to start one. You can add a note to remember what it is for." "$w"
-    for t in ${WRAP[@]+"${WRAP[@]}"}; do radd "$t" "$DIM$t$RST"; done
+  local i w=$INNER_R line wi wa wn wnames="" shown=0 n room note_max t SC SI SS REPLY
+  if (( VISIBLE == 0 )); then
+    if filtered; then
+      radd "Nothing to show" "$BOLD${ACC}Nothing to show$RST"; radd "" ""
+      rtext "The counts on the left still include every session." "$DIM"
+    else
+      radd "Welcome!" "$BOLD${ACC}Welcome!$RST"; radd "" ""
+      rtext "A session is a terminal that keeps running in the background, even after you disconnect. Press n to start one. You can add a note to remember what it is for." "$DIM"
+    fi
     return
   fi
-  if [[ -n $TYPED ]]; then
-    hl=$(( 10#$TYPED ))
-    if [[ -z ${ROW_AT[$hl]:-} ]]; then
-      radd "Slot $hl is free" "${BOLD}Slot $hl is free$RST"
-      radd "" ""
-      wrap_text "Press Enter to start a new session in this slot." "$w"
-      for t in ${WRAP[@]+"${WRAP[@]}"}; do radd "$t" "$DIM$t$RST"; done
-      return
+  if [[ -n $TYPED && -z ${ROW_AT[10#$TYPED]:-} ]]; then
+    i=$(( 10#$TYPED ))
+    if filtered; then
+      radd "Slot $i is not in this view" "${BOLD}Slot $i is not in this view$RST"; radd "" ""
+      rtext "Clear the search with Esc or change the view with f." "$DIM"
+    else
+      radd "Slot $i is free" "${BOLD}Slot $i is free$RST"; radd "" ""
+      rtext "Press Enter to start a new session in this slot." "$DIM"
     fi
+    return
   fi
-  i=$SELECTED; name=${SESSIONS[$i]}
-  note=$(get_opt "$name" @olluter_note)
-
-  trunc "$name" "$w"
-  radd "$REPLY" "$ACC$BOLD$REPLY$RST"
-  meta="slot ${SLOT_OF[$i]}  $SEP  started $(ago "${S_CREATED[$i]}")"
-  trunc "$meta" "$w"; radd "$REPLY" "$DIM$REPLY$RST"
-  if [[ ${S_ATT[$i]} != 0 ]]; then
-    radd "$DOT in use right now" "$OK$DOT in use right now$RST"
+  i=$SELECTED
+  plain "${SESSIONS[$i]}"; trunc "$REPLY" "$w"; radd "$REPLY" "$ACC$BOLD$REPLY$RST"
+  state_style "${S_STATE[$i]}"; state_label "${S_STATE[$i]}"; SS="$SI $REPLY"
+  if [[ ${S_LIVE[$i]} == 1 ]]; then
+    [[ ${S_ATT[$i]} != 0 ]] && SS+=", open right now"
+    ago "${S_CREATED[$i]}"; t="  $SEP  started $REPLY"
+    live_details "${S_SID[$i]}"
   else
-    radd "not attached" "${DIM}not attached$RST"
+    ago "${S_LAST[$i]}"; t="  $SEP  last active $REPLY"
+    saved_details "${S_REC[$i]}"
   fi
+  (( ${#SS} + ${#t} > w )) && t=""
+  radd "$SS$t" "$SC$SS$RST$DIM$t$RST"
 
-  wl=$(tmux list-windows -t "=$name" -F '#{window_index}|#{window_active}|#{window_name}' 2>/dev/null)
-  total_w=${S_WINS[$i]}
-  if (( COMPACT )); then
-    while IFS='|' read -r wi wa wn; do
-      [[ -z $wi ]] && continue
-      wnames+="${wnames:+  }$wi:$wn"
-    done <<<"$wl"
-    trunc "windows  $wnames" "$w"; radd "$REPLY" "$DIM$REPLY$RST"
+  n=${#D_WINS[@]}
+  if (( COMPACT || n < 2 )); then
+    for line in ${D_WINS[@]+"${D_WINS[@]}"}; do wi=${line%%|*}; wn=${line#*|*|}; wnames+="${wnames:+  }$wi:$wn"; done
+    rfield "Windows" "$wnames"
   else
     radd "" ""
-    radd "Windows ($total_w)   $MARK opens here" "${BOLD}Windows${RST} ${DIM}($total_w)   $MARK opens here$RST"
-    while IFS='|' read -r wi wa wn; do
-      [[ -z $wi ]] && continue
-      if (( shown >= 5 )); then
-        radd "  + $(( total_w - shown )) more" "$DIM  + $(( total_w - shown )) more$RST"; break
-      fi
-      trunc "$wn" $(( w - 8 )); wn=$REPLY
-      if [[ $wa == 1 ]]; then radd "  $wi  $wn  $MARK" "  $DIM$wi$RST  $wn  $ACC$MARK$RST"
-      else radd "  $wi  $wn" "  $DIM$wi$RST  $wn"; fi
+    radd "Windows ($n)   $MARK opens here" "${BOLD}Windows$RST $DIM($n)   $MARK opens here$RST"
+    for line in "${D_WINS[@]}"; do
+      if (( shown >= 5 && n > 6 )); then radd "  + $(( n - shown )) more" "$DIM  + $(( n - shown )) more$RST"; break; fi
+      wi=${line%%|*}; wn=${line#*|}; wa=${wn%%|*}; wn=${wn#*|}
+      plain "$wn"; trunc "$REPLY" $(( w - 9 )); wn=$REPLY; printf -v wi '%3s' "$wi"
+      if [[ $wa == 1 ]]; then radd "$wi  $wn  $MARK" "$DIM$wi$RST  $wn  $ACC$MARK$RST"
+      else radd "$wi  $wn" "$DIM$wi$RST  $wn"; fi
       shown=$(( shown + 1 ))
-    done <<<"$wl"
+    done
+  fi
+  local home="~/"
+  t=$D_DIR; [[ -n $HOME && ( $t == "$HOME" || $t == "$HOME"/* ) ]] && t="~${t#"$HOME"}"
+  rfield "Folder" "$t"
+  if [[ ${S_LIVE[$i]} == 1 ]]; then rfield "Running" "$D_CMD"; else rfield "Was" "${D_CMD:+running: ${D_CMD//"$HOME/"/$home}}"; fi
+
+  (( COMPACT )) || radd "" ""
+  room=$(( RH - RROWS ))
+  plain "${S_NOTE[$i]}"
+  if (( COMPACT )); then
+    if [[ -n $REPLY ]]; then rfield "Note" "$REPLY"; else radd "No note yet (e adds one)" "${DIM}No note yet (e adds one)$RST"; fi
+  elif [[ -z $REPLY ]]; then
+    radd "No note yet. Press e to add one." "${DIM}No note yet. Press $RST$ACC${BOLD}e$RST$DIM to add one.$RST"
+  else
+    radd "Note   (e edits it)" "${BOLD}Note$RST   $DIM($RST$ACC${BOLD}e$RST$DIM edits it)$RST"
+    wrap_text "$REPLY" "$w"
+    # a long note leaves some room for the screen text
+    note_max=$(( room - 1 )); (( ${#D_SCREEN[@]} > 0 && note_max > 10 )) && note_max=$(( note_max / 2 ))
+    shown=0
+    for t in ${WRAP[@]+"${WRAP[@]}"}; do
+      shown=$(( shown + 1 ))
+      if (( shown >= note_max && ${#WRAP[@]} > note_max )); then
+        radd "$ELL (the note goes on, press e)" "$DIM$ELL (the note goes on, press e)$RST"; break
+      fi
+      radd "$t" "$t"
+    done
   fi
 
-  radd "" ""
-  radd "Note   (press e to edit)" "${BOLD}Note${RST}   ${DIM}(press ${RST}${ACC}e${RST}${DIM} to edit)$RST"
-  if [[ -z $note ]]; then
-    wrap_text "No note yet. Add one to remember what this session is for." "$w"
-    for t in ${WRAP[@]+"${WRAP[@]}"}; do radd "$t" "$DIM$t$RST"; done
-  else
-    wrap_text "$note" "$w"
-    for t in ${WRAP[@]+"${WRAP[@]}"}; do radd "$t" "$t"; done
-  fi
-  if (( RROWS > RH )); then      # too long for the panel: cut it and say so
-    RROWS=$RH
-    RVIS[RH-1]="$ELL (note continues, press e)"; RFAN[RH-1]="$DIM$ELL (note continues, press e)$RST"
-  fi
+  # whatever room is left shows the end of the screen, like a glimpse through the door
+  room=$(( RH - RROWS )); n=${#D_SCREEN[@]}
+  if (( COMPACT )); then room=$(( room - 1 )); else room=$(( room - 2 )); fi
+  (( n > 0 && room > 0 )) || return
+  (( COMPACT )) || radd "" ""
+  t="Last screen"; [[ ${S_LIVE[$i]} == 1 ]] && t="On screen now"
+  radd "$t" "$BOLD$t$RST"
+  (( n > room )) || room=$n
+  for (( r = n - room; r < n; r++ )); do
+    plain "${D_SCREEN[$r]}"; trunc "$REPLY" "$w"; radd "$REPLY" "$DIM$REPLY$RST"
+  done
 }
 
 # ====================================================================
-#  the key legend. To add a feature: add a line to LEGEND (and a new
-#  group name to LEGEND_GROUPS if needed). Layout adapts by itself.
+#  the key lines at the bottom. To add a key: add "key|what it does".
 # ====================================================================
-build_legend() {  # inner width -> KVIS/KFAN
-  KVIS=(); KFAN=(); KROWS=0
-  local inner=$1 gap=3
-  local LEGEND_GROUPS=("Navigate" "Selected session" "Manage")
-  local LEGEND=(
-    "Navigate|$UPDN|Move"
-    "Navigate|1-9|Jump to a slot"
-    "Navigate|$ENT|Actions menu"
-    "Navigate|?|All keys and tips"
-    "Selected session|o|Open"
-    "Selected session|r|Rename"
-    "Selected session|e|Edit note"
-    "Selected session|c|Close"
-    "Manage|n|New session"
-    "Manage|m|Reorder sessions"
-    "Manage|s|Renumber slots"
-    "Manage|ctrl-x|Quit olluter"
-  )
-  local ng=${#LEGEND_GROUPS[@]} g e used need r maxr
-  local cellw=() keyw=() cnt=() entry gname k l idx
-  for (( g = 0; g < ng; g++ )); do
-    keyw[g]=0; cnt[g]=0; cellw[g]=${#LEGEND_GROUPS[$g]}
-    local lw=0
-    for entry in "${LEGEND[@]}"; do
-      IFS='|' read -r gname k l <<<"$entry"
-      [[ $gname == "${LEGEND_GROUPS[$g]}" ]] || continue
-      (( ${#k} > keyw[g] )) && keyw[g]=${#k}
-      (( ${#l} > lw )) && lw=${#l}
-      cnt[g]=$(( cnt[g] + 1 ))
-    done
-    (( keyw[g] + 2 + lw > cellw[g] )) && cellw[g]=$(( keyw[g] + 2 + lw ))
+key_line() {  # width item... -> REPLY ; as many items as fit
+  local w=$1 used=2 out="  " it k l; shift
+  for it in "$@"; do
+    k=${it%%|*}; l=${it#*|}
+    (( used + ${#k} + ${#l} + 4 > w )) && break
+    used=$(( used + ${#k} + ${#l} + 4 ))
+    out+=" $ACC$BOLD$k$RST $DIM$l$RST  "
   done
-  g=0
-  while (( g < ng )); do
-    used=0; e=$g
-    while (( e < ng )); do                 # as many groups side by side as fit
-      need=${cellw[$e]}; (( e > g )) && need=$(( need + gap ))
-      (( e > g && used + need > inner )) && break
-      used=$(( used + need )); e=$(( e + 1 ))
+  REPLY=$out
+}
+
+row_actions() {  # ACTIONS = what can be done with the highlighted row
+  if [[ ${S_LIVE[$SELECTED]:-1} == 1 ]]; then
+    ACTIONS=("o|Open|open" "r|Rename|rename" "e|Edit note|note" "a|Archive|archive" "c|Close|close" "b|Back|back")
+  else
+    ACTIONS=("o|Bring back|restore" "r|Rename|rename" "e|Edit note|note" "c|Remove|remove" "b|Back|back")
+  fi
+}
+
+list_keys() {  # width -> KEYS1 KEYS2
+  local w=$1 REPLY items=()
+  # leaving and the full list of keys come first where space is short
+  if (( VISIBLE == 0 )); then items=("n|New session")
+  elif [[ -n $TYPED && -z ${ROW_AT[10#$TYPED]:-} ]]; then items=("$ENT|New session here")
+  else row_actions; items=("$ENT|Actions" "${ACTIONS[@]:0:${#ACTIONS[@]}-1}"); fi
+  local it short=()
+  for it in "${items[@]}"; do [[ $it == *'|'*'|'* ]] && it=${it%|*}; short+=("$it"); done
+  key_line "$w" "${short[@]}"; KEYS1=$REPLY
+  if (( w >= 92 )); then
+    key_line "$w" "$UPDN|Choose" "n|New" "f|Filter" "/|Search" "m|Reorder" "s|Renumber" "?|All keys" "ctrl-x|Leave"
+  else
+    key_line "$w" "?|All keys" "ctrl-x|Leave" "n|New" "f|Filter" "/|Search" "m|Reorder" "s|Renumber"
+  fi
+  KEYS2=$REPLY
+}
+
+# ====================================================================
+#  help
+# ====================================================================
+HELP_TEXT=(
+  "#On the list"
+  "$UPDN or j k|Choose a session. Its details and note show on the right."
+  "a number|Jump to that slot. A free slot's number and Enter starts a session there."
+  "$ENT|Actions for the highlighted session."
+  "o|Open it. For one that is not running: bring it back."
+  "r|Rename it."
+  "e|Edit its note."
+  "a|Archive it: save it, then close it. You can bring it back later."
+  "c|Close it for good, together with its record. For one that is not running: remove its record."
+  "g|Bring back every session that stopped with a restart. Archived ones stay archived."
+  "n|New session."
+  "f|Show all, active, not active or archived sessions."
+  "/|Search names and notes. Esc clears the search."
+  "m|Reorder: $UPDN moves the orange row, $ENT drops it, Esc puts it back."
+  "s|Renumber the slots, closing the gaps."
+  "? or h|This help."
+  "ctrl-x or q|Leave olluter. Your sessions keep running."
+  "#What the states mean"
+  "Active|Open somewhere, or something was printed in the last $ACTIVE_MINUTES minutes."
+  "Not active|Still running, but quiet."
+  "Archived|Not running. Its record is kept, so you can bring it back."
+  "Not running|It stopped with a restart of the computer or of tmux."
+  "#Questions before something stops"
+  "y|Yes. Everything else, also $ENT, means no unless you moved to Yes yourself."
+  "#Bringing a session back"
+  "|You get its windows, folders, name, note and old screen text. Programs are not started again: each window tells you what was running."
+  "|olluter saves while it is open. To save every 5 minutes as well, run olluter --autosave on."
+  "#Inside a session (hold Ctrl, tap b, let go, then tap the key)"
+  "ctrl-b d|Back to olluter. The session keeps running."
+  "ctrl-b c|New window in this session."
+  "ctrl-b n / p|Next or previous window."
+  "ctrl-b 0-9|Jump to that window."
+  "ctrl-b w|Pick a window from a list."
+  "ctrl-b ,|Rename this window."
+  "ctrl-b &|Close this window (it asks first)."
+)
+
+draw_help() {  # needs COLS and ROWS
+  local entry k d t first w=$(( COLS - 20 )) lines=() room last REPLY WRAP=()
+  (( w > 84 )) && w=84
+  for entry in "${HELP_TEXT[@]}"; do
+    if [[ $entry == '#'* ]]; then lines+=("" "  $BOLD${entry#?}$RST"); continue; fi
+    k=${entry%%|*}; d=${entry#*|}; first=1
+    if [[ -z $k ]]; then wrap_text "$d" $(( w + 13 )); for t in "${WRAP[@]}"; do lines+=("    $t"); done; continue; fi
+    wrap_text "$d" "$w"
+    for t in "${WRAP[@]}"; do
+      if (( first )); then padr "$k" 13; lines+=("    $ACC$BOLD$REPLY$RST$t"); first=0
+      else rep ' ' 17; lines+=("$REPLY$t"); fi
     done
-    local hv="" hf="" band_max=0
-    for (( r = g; r < e; r++ )); do
-      (( cnt[r] > band_max )) && band_max=${cnt[r]}
-      padr "${LEGEND_GROUPS[$r]}" "$(( cellw[r] + gap ))"
-      hv+=$REPLY; hf+="$DIM$BOLD$REPLY$RST"
-    done
-    kadd "$hv" "$hf"
-    for (( maxr = 0; maxr < band_max; maxr++ )); do
-      local rv="" rf=""
-      for (( r = g; r < e; r++ )); do
-        local fk="" fl="" cv cf padn
-        idx=0
-        for entry in "${LEGEND[@]}"; do
-          IFS='|' read -r gname k l <<<"$entry"
-          [[ $gname == "${LEGEND_GROUPS[$r]}" ]] || continue
-          if (( idx == maxr )); then fk=$k; fl=$l; break; fi
-          idx=$(( idx + 1 ))
-        done
-        if [[ -n $fk ]]; then
-          padr "$fk" "${keyw[$r]}"
-          cv="$REPLY  $fl"; cf="$ACC$BOLD$REPLY$RST  $fl"
-        else cv=""; cf=""; fi
-        padn=$(( cellw[r] + gap - ${#cv} )); (( padn < 0 )) && padn=0
-        rv+="$cv$(repeat ' ' "$padn")"; rf+="$cf$(repeat ' ' "$padn")"
-      done
-      kadd "$rv" "$rf"
-    done
-    g=$e
-    (( g < ng )) && kadd "" ""
   done
+  room=$(( ROWS - 3 )); (( room < 3 )) && room=3
+  (( HELP_TOP > ${#lines[@]} - room )) && HELP_TOP=$(( ${#lines[@]} - room ))
+  (( HELP_TOP < 0 )) && HELP_TOP=0
+  HELP_PAGE=$(( room - 1 ))
+  last=$(( HELP_TOP + room )); (( last > ${#lines[@]} )) && last=${#lines[@]}
+  OUT="$ESC[H  $ACC${BOLD}olluter $OLLUTER_VERSION$RST$DIM - all keys$RST$ESC[K"$'\n'
+  for (( t = HELP_TOP; t < last; t++ )); do OUT+="${lines[$t]}$ESC[K"$'\n'; done
+  if (( ${#lines[@]} > room )); then
+    d="$(( ${#lines[@]} - last )) more lines below"; (( last == ${#lines[@]} )) && d="the end"
+    key_line "$COLS" "$UPDN|Scroll ($d)" "space|Next page" "any other key|Go back"
+  else key_line "$COLS" "any key|Go back"; fi
+  OUT+="$ESC[J"$'\n'"$REPLY"
 }
 
 # ====================================================================
 #  drawing
 # ====================================================================
-draw_help() {
-  local o="$ESC[H$ESC[J"$'\n'
-  o+="  ${ACC}${BOLD}olluter $OLLUTER_VERSION$RST ${DIM}- all keys$RST"$'\n\n'
-  o+="  ${BOLD}On the list$RST"$'\n'
-  o+="    $UPDN or a number    Choose a session. Its details and note show on the right."$'\n'
-  o+="    $ENT                 Actions menu: Open, Rename, Edit note, Close."$'\n'
-  o+="    o r e c           Do that straight away to the highlighted session."$'\n'
-  o+="    n                 New session (asks for a name, then an optional note)."$'\n'
-  o+="    m                 Reorder: the row turns orange. $UPDN moves it, $ENT drops it, Esc cancels."$'\n'
-  o+="    s                 Renumber slots, closing the gaps left by closed sessions."$'\n'
-  o+="    ctrl-x or q       Leave olluter. Your sessions keep running."$'\n\n'
-  o+="  ${BOLD}Slots$RST"$'\n'
-  o+="    A session keeps its number until you renumber. Closed sessions leave a (free)"$'\n'
-  o+="    slot. Type a free slot's number and press Enter to start a session there."$'\n\n'
-  o+="  ${BOLD}Inside a session$RST  ${DIM}(every command starts with Ctrl-b: hold Ctrl, tap b, let go, then tap the key)$RST"$'\n'
-  o+="    d                 Go back to olluter. The session keeps running."$'\n'
-  o+="    c                 Create a new window in this session."$'\n'
-  o+="    n / p             Next / previous window.      0 - 9   Jump to that window."$'\n'
-  o+="    w                 Pick a window from a list.   ,       Rename this window."$'\n'
-  o+="    &                 Close this window (it asks first)."$'\n'
-  o+="    ${DIM}The green bar at the bottom lists the windows; the one marked * is the one you are in.$RST"$'\n\n'
-  o+="  ${DIM}Press any key to go back.$RST"$'\n'
-  printf '%s' "$o"
-  NEED_DRAW=0
+HOST=$(hostname 2>/dev/null || uname -n); HOST=${HOST%%.*}
+
+paint() {  # print OUT, without line wrapping, and only when something changed
+  [[ $OUT == "$LAST_OUT" ]] || printf '%s' "$ESC[?7l$OUT$ESC[?7h"
+  LAST_OUT=$OUT; NEED_DRAW=0
+}
+
+draw_buttons() {  # the actions of the highlighted row -> REPLY
+  local i it label out="  " pad="  " st
+  (( COLS < 76 )) && pad=" "
+  for i in "${!ACTIONS[@]}"; do
+    it=${ACTIONS[$i]}; label=${it#*|}; label=${label%%|*}
+    (( COLS < 60 )) && [[ $label == "Edit note" ]] && label=Note
+    st=$BTN
+    if (( i == ACTION )); then
+      st=$BTN_ON
+      case $it in *'|close'|*'|remove') st=$BTN_BAD ;; esac
+    fi
+    out+=" $st$pad$label$pad$RST"
+  done
+  REPLY=$out
 }
 
 draw() {
-  if [[ $MODE == help ]]; then draw_help; return; fi
-  local cols rows host total side=0 WL WR LH RH i
-  cols=$(tput cols 2>/dev/null || echo 80); rows=$(tput lines 2>/dev/null || echo 24)
-  (( cols < 44 )) && cols=44
-  total=$(( cols - 4 )); (( total > 120 )) && total=120
+  local size total side=0 WL WR LH RH r lv lf rv rf L R t REPLY OUT KEYS1 KEYS2
+  size=$(stty size 2>/dev/null); ROWS=${size% *}; COLS=${size#* }
+  [[ $ROWS =~ ^[1-9][0-9]*$ ]] || ROWS=$(tput lines 2>/dev/null || echo 24)
+  [[ $COLS =~ ^[1-9][0-9]*$ ]] || COLS=$(tput cols 2>/dev/null || echo 80)
+  if [[ $MODE == help ]]; then draw_help; paint; return; fi
+  (( COLS < 44 )) && COLS=44
+  total=$(( COLS - 4 )); (( total > 132 )) && total=132
   (( total >= 92 )) && side=1
-  host=$(hostname 2>/dev/null || uname -n); host=${host%%.*}
+  # the window always holds: the panels, then four lines that depend on the mode
   if (( side )); then
-    WL=$(( total * 45 / 100 )); (( WL > 58 )) && WL=58; (( WL < 46 )) && WL=46
-    WR=$(( total - WL - 1 )); COMPACT=0; BOXW=$total
+    WL=$(( total / 2 )); (( WL > 64 )) && WL=64; WR=$(( total - WL - 1 )); COMPACT=0
+    LH=$(( ROWS - 7 )); (( LH > 32 )) && LH=32; (( LH < 6 )) && LH=6; RH=$LH
   else
-    WL=$total; (( WL > 76 )) && WL=76; WR=$WL; COMPACT=1; BOXW=$WL; RH=7
-  fi
-  build_legend $(( BOXW - 4 ))          # its height decides how tall the list can be
-  MINI=0
-  if (( side )); then
-    LH=$(( rows - KROWS - 8 )); (( LH > 20 )) && LH=20; RH=$LH
-    (( LH < 8 )) && { MINI=1; LH=$(( rows - 6 )); (( LH < 8 )) && LH=8; RH=$LH; }
-  else
-    LH=$(( rows - KROWS - 8 - RH - 2 )); (( LH > 12 )) && LH=12
-    (( LH < 5 )) && { MINI=1; LH=$(( rows - 6 - RH - 2 )); (( LH < 4 )) && LH=4; (( LH > 12 )) && LH=12; }
+    WL=$total; (( WL > 80 )) && WL=80; WR=$WL; COMPACT=1
+    r=$(( ROWS - 9 )); (( r < 9 )) && r=9
+    RH=$(( r * 2 / 5 )); (( RH < 5 )) && RH=5; (( RH > 16 )) && RH=16
+    LH=$(( r - RH )); (( LH > 24 )) && LH=24
   fi
   INNER_L=$(( WL - 4 )); INNER_R=$(( WR - 4 ))
-
   build_list_panel
   build_detail_panel
 
-  local OUT="$ESC[H$ESC[K"$'\n' H L R r lv lf rv rf
+  OUT="$ESC[H$ESC[K"$'\n'
+  top_border "$WL" "olluter" "$HOST"; L=$REPLY
+  top_border "$WR" "Details"; R=$REPLY
   if (( side )); then
-    H=$LH
-    top_border "$WL" "olluter" "$host"; L=$REPLY
-    top_border "$WR" "Details"; R=$REPLY
     OUT+="  $L $R$ESC[K"$'\n'
-    for (( r = 0; r < H; r++ )); do
+    for (( r = 0; r < LH; r++ )); do
       lv=""; lf=""; rv=""; rf=""
       (( r < LROWS )) && { lv=${LVIS[$r]}; lf=${LFAN[$r]}; }
       (( r < RROWS )) && { rv=${RVIS[$r]}; rf=${RFAN[$r]}; }
-      box_row "$lv" "$lf" "$INNER_L"; L=$REPLY
-      box_row "$rv" "$rf" "$INNER_R"; R=$REPLY
-      OUT+="  $L $R$ESC[K"$'\n'
+      box_row "$lv" "$lf" "$INNER_L" 3; L=$REPLY
+      box_row "$rv" "$rf" "$INNER_R" $(( WL + 4 ))
+      OUT+="$ESC[K  $L $REPLY"$'\n'
     done
     bottom_border "$WL" "$LIST_MORE"; L=$REPLY
-    bottom_border "$WR"; R=$REPLY
-    OUT+="  $L $R$ESC[K"$'\n'
+    bottom_border "$WR"; OUT+="  $L $REPLY$ESC[K"$'\n'
   else
-    top_border "$WL" "olluter" "$host"; OUT+="  $REPLY$ESC[K"$'\n'
+    OUT+="  $L$ESC[K"$'\n'
     for (( r = 0; r < LH; r++ )); do
-      lv=""; lf=""
-      (( r < LROWS )) && { lv=${LVIS[$r]}; lf=${LFAN[$r]}; }
-      box_row "$lv" "$lf" "$INNER_L"; OUT+="  $REPLY$ESC[K"$'\n'
+      lv=""; lf=""; (( r < LROWS )) && { lv=${LVIS[$r]}; lf=${LFAN[$r]}; }
+      box_row "$lv" "$lf" "$INNER_L" 3; OUT+="$ESC[K  $REPLY"$'\n'
     done
-    bottom_border "$WL" "$LIST_MORE"; OUT+="  $REPLY$ESC[K"$'\n'
-    top_border "$WR" "Details"; OUT+="  $REPLY$ESC[K"$'\n'
+    bottom_border "$WL" "$LIST_MORE"; OUT+="  $REPLY$ESC[K"$'\n'"  $R$ESC[K"$'\n'
     for (( r = 0; r < RH; r++ )); do
-      rv=""; rf=""
-      (( r < RROWS )) && { rv=${RVIS[$r]}; rf=${RFAN[$r]}; }
-      box_row "$rv" "$rf" "$INNER_R"; OUT+="  $REPLY$ESC[K"$'\n'
+      rv=""; rf=""; (( r < RROWS )) && { rv=${RVIS[$r]}; rf=${RFAN[$r]}; }
+      box_row "$rv" "$rf" "$INNER_R" 3; OUT+="$ESC[K  $REPLY"$'\n'
     done
     bottom_border "$WR"; OUT+="  $REPLY$ESC[K"$'\n'
   fi
 
-  # ---- bottom area: depends on what you are doing
+  # ---- the four lines below the panels: "$ESC[K" clears what was there before
+  local b=("" "" "" "")
+  plain "$TARGET"; trunc "$REPLY" 40; t=$REPLY
   case "$MODE" in
     list)
-      if (( MINI )); then      # small window: one line instead of the Keys box
-        OUT+="   ${ACC}${BOLD}$UPDN$RST ${DIM}Move$RST  ${ACC}${BOLD}$ENT$RST ${DIM}Actions$RST  ${ACC}${BOLD}n$RST ${DIM}New$RST  ${ACC}${BOLD}m$RST ${DIM}Reorder$RST  ${ACC}${BOLD}?$RST ${DIM}All keys$RST  ${ACC}${BOLD}ctrl-x$RST ${DIM}Quit$RST$ESC[K"$'\n'
-      else
-        top_border "$BOXW" "Keys"; OUT+="  $REPLY$ESC[K"$'\n'
-        for (( r = 0; r < KROWS; r++ )); do
-          box_row "${KVIS[$r]}" "${KFAN[$r]}" $(( BOXW - 4 )); OUT+="  $REPLY$ESC[K"$'\n'
-        done
-        bottom_border "$BOXW"; OUT+="  $REPLY$ESC[K"$'\n'
-      fi
-      if [[ -n $TYPED ]]; then
-        OUT+="   ${DIM}Slot:$RST $BOLD$TYPED$RST${ACC}_$RST  ${DIM}(Enter to select)$RST$ESC[K"$'\n'
-      elif [[ -n $FLASH ]]; then
-        OUT+="   $FLASH$ESC[K"$'\n'
-      fi ;;
+      list_keys "$COLS"
+      b=("$KEYS1" "$KEYS2" "")
+      if [[ -n $TYPED ]]; then b[2]="   ${DIM}Slot:$RST $BOLD$TYPED$RST${ACC}_$RST  $DIM(Enter selects it)$RST"
+      elif [[ -n $FLASH ]]; then b[2]="   $FLASH"; fi ;;
+    search)
+      plain "$SEARCH"
+      b[0]="   ${BOLD}Search by name or note:$RST $ACC$BOLD$REPLY$RST${ACC}_$RST"
+      key_line "$COLS" "$ENT|Keep it" "Esc|Clear it" "ctrl-u|Start again"; b[1]=$REPLY ;;
     action)
-      local b0="$BTN" b1="$BTN" b2="$BTN" b3="$BTN" b4="$BTN"
-      case $ACTION in 0) b0=$BTN_ON ;; 1) b1=$BTN_ON ;; 2) b2=$BTN_ON ;; 3) b3=$BTN_BAD ;; 4) b4=$BTN_ON ;; esac
-      OUT+="$ESC[K"$'\n'
-      OUT+="   What do you want to do with $ACC$BOLD$TARGET$RST?$ESC[K"$'\n'
-      OUT+="$ESC[K"$'\n'
-      OUT+="   $b0  Open  $RST  $b1  Rename  $RST  $b2  Edit note  $RST  $b3  Close  $RST  $b4  Back  $RST$ESC[K"$'\n'
-      OUT+="$ESC[K"$'\n'
-      OUT+="   $DIM$LR Move    $ENT Choose    or press  o  r  e  c  b$RST$ESC[K"$'\n' ;;
+      b[0]="   What do you want to do with $ACC$BOLD$t$RST?"
+      draw_buttons; b[1]=$REPLY
+      b[2]="   $DIM$LR and $ENT, or press:$RST"
+      for r in "${ACTIONS[@]}"; do b[2]+=" $ACC$BOLD${r%%|*}$RST"; done ;;
     confirm)
-      local y="$BTN" c="$BTN"
-      (( CONFIRM == 0 )) && y=$BTN_BAD || c=$BTN_ON
-      OUT+="$ESC[K"$'\n'
-      OUT+="   $BAD${BOLD}Close \"$TARGET\"?$RST Everything running inside it will stop.$ESC[K"$'\n'
-      OUT+="$ESC[K"$'\n'
-      OUT+="   $y  Yes, close it  $RST   $c  Cancel  $RST$ESC[K"$'\n'
-      OUT+="$ESC[K"$'\n'
-      OUT+="   $DIM$ENT or y = Close     $LR Move     n or Esc = Cancel$RST$ESC[K"$'\n' ;;
+      local y=$BTN n=$BTN_ON
+      (( CONFIRM == 0 )) && { y=$BTN_BAD; n=$BTN; }
+      case $CONFIRM_KIND in
+        archive) b[0]="Archive \"$t\"?$RST Its record is kept, then the session closes."; r="Yes, archive it" ;;
+        remove)  b[0]="Remove the record of \"$t\"?$RST It cannot be brought back after that."; r="Yes, remove it" ;;
+        *)       b[0]="Close \"$t\"?$RST Everything in it stops, and its record is removed."; r="Yes, close it" ;;
+      esac
+      b[0]="   $BAD$BOLD${b[0]}"
+      b[1]="   $n  No, go back  $RST $y  $r  $RST"
+      key_line "$COLS" "y|Yes" "n or Esc|No" "$LR and $ENT|Choose"; b[2]=$REPLY ;;
     move)
-      OUT+="$ESC[K"$'\n'
-      OUT+="   ${ORANGE}${BOLD}Reordering \"$MOVE_NAME\"$RST   ${DIM}now in slot ${SLOT_OF[$SELECTED]}$RST$ESC[K"$'\n'
-      OUT+="$ESC[K"$'\n'
-      OUT+="   ${ACC}${BOLD}$UPDN$RST ${DIM}Move it up or down$RST     ${ACC}${BOLD}$ENT$RST ${DIM}Drop it here$RST     ${ACC}${BOLD}Esc$RST ${DIM}Cancel and put everything back$RST$ESC[K"$'\n' ;;
+      plain "$MOVE_NAME"
+      b[0]="   $ORANGE${BOLD}Moving \"$REPLY\"$RST   ${DIM}now in slot ${SLOT_OF[$SELECTED]}$RST"
+      key_line "$COLS" "$UPDN|Move it" "$ENT|Drop it here" "Esc|Put it back"; b[1]=$REPLY ;;
     prompt)
-      OUT+="$ESC[K"$'\n'
-      OUT+="   $BOLD$PROMPT_TITLE$RST$ESC[K"$'\n'
-      OUT+="   $DIM$PROMPT_HELP$RST$ESC[K"$'\n' ;;
+      plain "$PROMPT_TITLE"
+      b[0]="   $BOLD$REPLY$RST"; b[1]="   $DIM$PROMPT_HELP$RST" ;;
   esac
+  OUT+="${b[0]}$ESC[K"$'\n'"${b[1]}$ESC[K"$'\n'
+  [[ $MODE == prompt ]] || OUT+="${b[2]}"
   OUT+="$ESC[J"
-  printf '%s' "$OUT"
-  NEED_DRAW=0
+  paint
 }
 
 # ====================================================================
@@ -765,16 +2007,16 @@ draw() {
 # ====================================================================
 PROMPT_CANCEL=0; ANSWER=""
 ask() {  # ask "title" "help" "initial text"  -> ANSWER ; returns 1 if cancelled (Esc or Ctrl-c)
-  local title=$1 help=$2 text=${3:-} shown w cols
+  local title=$1 help=$2 text=${3:-} shown w
   PROMPT_TITLE=$title; PROMPT_HELP=$help
-  local keep=$MODE; MODE=prompt; draw; MODE=$keep
+  local keep=$MODE; MODE=prompt; LAST_OUT=""; draw; MODE=$keep
   cursor_on
   PROMPT_CANCEL=0
   local saved_tty; saved_tty=$(stty -g 2>/dev/null)
   stty -isig 2>/dev/null                 # so Ctrl-c arrives as a key and cancels at once
   trap 'PROMPT_CANCEL=1' INT
   while true; do
-    cols=$(tput cols 2>/dev/null || echo 80); w=$(( cols - 8 ))
+    w=$(( COLS - 8 ))
     shown=$text
     (( ${#shown} > w )) && shown="$ELL${shown:$(( ${#shown} - w + 1 ))}"     # long text: show the end
     printf '\r%s   > %s' "$ESC[K" "$shown"
@@ -791,8 +2033,7 @@ ask() {  # ask "title" "help" "initial text"  -> ANSWER ; returns 1 if cancelled
   trap quit INT
   [[ -n $saved_tty ]] && stty "$saved_tty" 2>/dev/null
   cursor_off
-  echo
-  NEED_DRAW=1
+  NEED_DRAW=1; LAST_OUT=""
   (( PROMPT_CANCEL )) && return 1
   text=${text#"${text%%[![:space:]]*}"}                       # trim spaces at both ends
   text=${text%"${text##*[![:space:]]}"}
@@ -803,138 +2044,312 @@ ask() {  # ask "title" "help" "initial text"  -> ANSWER ; returns 1 if cancelled
 # ====================================================================
 #  actions
 # ====================================================================
+flash_ok()   { FLASH="$OK$CHECK$RST $1"; }
+flash_info() { FLASH="$DIM$1$RST"; }
+flash_warn() { FLASH="$WARN$1$RST"; }
+flash_bad()  { FLASH="$BAD$1$RST${2:+ $DIM$2$RST}"; }
+
+get_lock() {  # get_lock "what did not happen" ; for changes that must not race a save
+  if ! state_init || [[ ! -w $OLLUTER_STATE_DIR || ! -w $OLLUTER_REC_DIR ]]; then
+    flash_bad "olluter can't write in $OLLUTER_STATE_DIR." "$1"; return 1
+  fi
+  state_lock 10 && return 0
+  flash_warn "olluter is busy saving. $1 Try again in a moment."; return 1
+}
+
+set_target() {  # remember the highlighted row
+  TARGET=${SESSIONS[$SELECTED]:-}; TARGET_KEY=${S_KEY[$SELECTED]:-}
+  TARGET_LIVE=${S_LIVE[$SELECTED]:-1}; TARGET_ID=${S_REC[$SELECTED]:-}
+  row_actions
+}
+
 open_session() {
   local name=$1
   screen_off
   clear
   printf '%s\n' "Opening \"$name\"...   To come back here: press Ctrl-b, let go, then press d."
   sleep 0.7
-  tmux attach-session -t "=$name"
-  screen_on
+  command tmux attach-session -t "=$name:"
+  screen_on; LAST_OUT=""
+  schedule_save              # the screen text changed while we were inside
   load_sessions
-  if tmux has-session -t "=$name" 2>/dev/null; then
-    select_name "$name"
-    FLASH="$OK$CHECK$RST Back from $BOLD$name$RST. It's still running."
+  if tmux has-session -t "=$name:" 2>/dev/null; then
+    flash_ok "Back from $BOLD$name$RST. It's still running."
   else
-    clamp_selection
-    FLASH="$DIM\"$name\" has ended.$RST"
+    flash_info "\"$name\" has ended."
   fi
 }
 
-close_session() {
-  local name=$1 err
-  err=$(tmux kill-session -t "=$name" 2>&1)
-  # some tmux versions don't understand "=name"; try the plain name as well
-  if tmux has-session -t "=$name" 2>/dev/null; then
-    err=$(tmux kill-session -t "$name" 2>&1)
-  fi
+end_session() {  # end_session name -> 0 when it is gone ; else ERR says why
+  local name=$1 sid
+  # Prefer tmux's unique session id.  If it is unavailable, retain the exact
+  # "=name:" target; never use a prefix/plain-name fallback that could hit a
+  # different session (notably for names ending in ';' or sharing a prefix).
+  sid=$(tmux display-message -p -t "=$name:" '#{session_id}' 2>/dev/null)
+  [[ -n $sid ]] || sid="=$name:"
+  ERR=$(tmux kill-session -t "$sid" 2>&1)
   sleep 0.1
-  if tmux has-session -t "=$name" 2>/dev/null; then
-    FLASH="${BAD}Couldn't close \"$name\".$RST ${DIM}tmux said: ${err:-nothing}$RST"
+  ! tmux has-session -t "$sid" 2>/dev/null
+}
+
+close_session() {  # closes the target and removes its saved record
+  local name=$TARGET id ERR
+  # under the lock, so a background save cannot write the record back
+  get_lock "Nothing was closed." || return
+  id=$(get_opt "$name" @olluter_id)
+  [[ -n $id ]] || id=$TARGET_ID
+  if end_session "$name"; then
+    [[ -n $id ]] && rec_delete "$id"
+    flash_ok "Closed $BOLD$name$RST. Its slot stays free."
   else
-    FLASH="$OK$CHECK$RST Closed $BOLD$name$RST. Its slot stays free."
+    flash_bad "Couldn't close \"$name\"." "tmux said: ${ERR:-nothing}"
   fi
-  load_sessions; clamp_selection
+  state_unlock
+  load_sessions
+}
+
+archive_session() {  # save first (the question was already asked), then close
+  local name=$TARGET id="" ERR
+  get_lock "Nothing was archived." || return
+  SAVE_SEEN=(); PROCS=""
+  server_identity && save_session_record "$name" >/dev/null 2>&1 && id=${SAVE_SEEN[0]:-}
+  # Never close a session whose record did not reach the disk. It is marked as
+  # archived before closing; if closing fails the mark is taken back.
+  if [[ -z $id ]] || ! mark_record_archived "$id" || ! rec_valid "$OLLUTER_REC_DIR/$id.rec"; then
+    state_unlock
+    flash_bad "Couldn't save \"$name\", so it was not closed."
+    load_sessions; return
+  fi
+  if end_session "$name"; then
+    flash_ok "Archived $BOLD$name$RST. Press o on it to bring it back."
+  else
+    mark_record_running "$id"
+    flash_bad "Couldn't close \"$name\"." "Its record was saved. tmux said: ${ERR:-nothing}"
+  fi
+  state_unlock
+  load_sessions
+}
+
+restore_saved() {  # the menu may bring back archived records too
+  local name=$TARGET out rc
+  get_lock "Nothing was restored." || return
+  out=$(restore_record "$TARGET_ID" force 2>&1); rc=$?
+  state_unlock
+  (( rc == 0 )) && schedule_save
+  load_sessions
+  if (( rc == 0 )); then flash_ok "Restored $BOLD$name$RST. Its programs were not started again."
+  else flash_warn "${out%%$'\n'*}"; fi
+}
+
+restore_all_lost() {  # every lost record, never an archived one
+  local id out rc restored=0 failed=0 first=""
+  if (( LOST_COUNT == 0 )); then flash_info "Nothing to bring back: no session stopped with a restart."; return; fi
+  get_lock "Nothing was restored." || return
+  flash_info "Bringing back $LOST_COUNT session$( ((LOST_COUNT==1)) || echo s)..."; draw
+  for id in $(rec_list 2>/dev/null); do
+    rec_meta "$OLLUTER_REC_DIR/$id.rec"
+    [[ $M_STATUS == archived ]] && continue
+    tmux list-sessions -F '#{@olluter_id}' 2>/dev/null | grep -qxF "$id" && continue     # running
+    out=$(restore_record "$id" 2>&1); rc=$?
+    if (( rc == 0 )); then restored=$(( restored + 1 ))
+    else failed=$(( failed + 1 )); [[ -n $first ]] || first=${out%%$'\n'*}; fi
+  done
+  state_unlock
+  schedule_save
+  load_sessions
+  if (( failed == 0 )); then flash_ok "Restored $restored session$( ((restored==1)) || echo s). Programs were not started again."
+  else flash_warn "Restored $restored, not restored $failed. $first"; fi
+}
+
+remove_saved_record() {
+  local id=$TARGET_ID name=$TARGET
+  get_lock "Nothing was removed." || return
+  if tmux list-sessions -F '#{@olluter_id}' 2>/dev/null | grep -qFx -- "$id"; then
+    flash_warn "\"$name\" is running again, so its record was kept."
+  elif rec_delete "$id" && [[ ! -e $OLLUTER_REC_DIR/$id.rec ]]; then
+    flash_ok "Removed the record of $BOLD$name$RST."
+  else
+    flash_bad "Couldn't remove that record."
+  fi
+  state_unlock
+  load_sessions
+}
+
+record_result() {  # record_result code "message when saved"
+  case $1 in
+    0) flash_ok "$2" ;;
+    2) flash_warn "olluter is busy saving. Nothing was changed; try again in a moment." ;;
+    3) flash_warn "That record is damaged or gone; nothing was changed." ;;
+    *) flash_bad "Couldn't write the record; nothing was changed." ;;
+  esac
 }
 
 edit_note() {
-  local name=$1 cur
-  cur=$(get_opt "$name" @olluter_note)
-  if ask "Note for \"$name\"" "Enter = save     Esc = cancel     erase everything to remove the note" "$cur"; then
-    set_opt "$name" @olluter_note "$ANSWER"
-    if [[ -n $ANSWER ]]; then FLASH="$OK$CHECK$RST Note saved."; else FLASH="$OK$CHECK$RST Note removed."; fi
-  else
-    FLASH="${DIM}Cancelled. The note was not changed.$RST"
+  local name=$TARGET cur done="Note saved."
+  if (( TARGET_LIVE )); then cur=$(get_opt "$name" @olluter_note); else cur=${S_NOTE[$SELECTED]}; fi
+  if ! ask "Note for \"$name\"" "Enter = save     Esc = cancel     erase everything to remove the note" "$cur"; then
+    flash_info "Cancelled. The note was not changed."; return
   fi
-  load_sessions; select_name "$name"
+  [[ -n $ANSWER ]] || done="Note removed."
+  if (( TARGET_LIVE )); then
+    set_opt "$name" @olluter_note "$ANSWER"; schedule_save; flash_ok "$done"
+  else
+    rec_set_field "$TARGET_ID" note "$ANSWER"; record_result $? "$done"
+  fi
+  load_sessions
 }
 
-rename_session() {
-  local old=$1 new err
+rename_row() {  # a running session in tmux, a saved one in its record
+  local old=$TARGET new err i REPLY
   if ! ask "Rename \"$old\"" "Type the new name.     Enter = save     Esc = cancel" "$old"; then
-    FLASH="${DIM}Cancelled. The name was not changed.$RST"; return
+    flash_info "Cancelled. The name was not changed."; return
   fi
   new=${ANSWER//[.:]/-}            # tmux doesn't allow . or : in names
-  if [[ -z $new || $new == "$old" ]]; then FLASH="${DIM}The name stays \"$old\".$RST"; return; fi
-  if tmux has-session -t "=$new" 2>/dev/null; then
-    FLASH="${WARN}A session called \"$new\" already exists.$RST"; return
-  fi
-  if err=$(tmux rename-session -t "=$old" "$new" 2>&1); then
-    FLASH="$OK$CHECK$RST Renamed to $BOLD$new$RST."
-    load_sessions; select_name "$new"; TARGET=$new
+  if [[ -z $new || $new == "$old" ]]; then flash_info "The name stays \"$old\"."; return; fi
+  for i in "${!SESSIONS[@]}"; do
+    if [[ ${SESSIONS[$i]} == "$new" ]]; then flash_warn "A session called \"$new\" already exists."; return; fi
+  done
+  if (( TARGET_LIVE )); then
+    tmux_literal "$new"; tmux_arg "$REPLY"
+    if err=$(tmux rename-session -t "=$old:" "$REPLY" 2>&1); then
+      flash_ok "Renamed to $BOLD$new$RST."; schedule_save
+      SESSIONS[$SELECTED]=$new      # so the highlight follows a session without a record yet
+    else
+      flash_bad "Couldn't rename it." "tmux said: $err"
+    fi
   else
-    FLASH="${BAD}Couldn't rename it.$RST ${DIM}tmux said: $err$RST"
+    rec_set_field "$TARGET_ID" name "$new"; record_result $? "Renamed to $BOLD$new$RST."
   fi
+  load_sessions
 }
 
 new_session() {  # optional $1 = slot to put it in
-  local want_slot=${1:-} name note out
+  local want_slot=${1:-} name note out sid i REPLY
   if ! ask "New session${want_slot:+ in slot $want_slot}" "Give it a name, or press Enter and olluter picks one.     Esc = cancel" ""; then
-    FLASH="${DIM}Cancelled. No session was created.$RST"; return
+    flash_info "Cancelled. No session was created."; return
   fi
   name=${ANSWER//[.:]/-}
-  if [[ -n $name ]] && tmux has-session -t "=$name" 2>/dev/null; then
-    FLASH="${WARN}A session called \"$name\" already exists.$RST"; return
+  if [[ -n $name ]]; then
+    for i in "${!SESSIONS[@]}"; do
+      [[ ${SESSIONS[$i]} == "$name" ]] || continue
+      if [[ ${S_LIVE[$i]} == 1 ]]; then flash_warn "A session called \"$name\" already exists."
+      else flash_warn "\"$name\" is a saved session. Press o on it to bring it back, or pick another name."; fi
+      select_key "${S_KEY[$i]}"; FILTER=all; SEARCH=""; filter_sessions
+      return
+    done
   fi
   ask "Add a note?  (optional)" "A reminder of what this session is for.     Enter = skip" "" || ANSWER=""
   note=$ANSWER
-  local args=(new-session -d -P -F '#{session_name}')
-  [[ -n $name ]] && args+=(-s "$name")
-  if ! out=$(tmux "${args[@]}" 2>&1); then
-    FLASH="${BAD}Couldn't create the session: $out$RST"; return
+  local args=(new-session -d -P -F '#{session_id}|#{session_name}')
+  [[ -n $name ]] && { tmux_literal "$name"; tmux_arg "$REPLY"; args+=(-s "$REPLY"); }
+  if ! out=$(tmux "${args[@]}" 2>&1) || [[ $out != '$'*'|'* ]]; then
+    flash_bad "Couldn't create the session." "tmux said: $out"; return
   fi
-  [[ -n $want_slot ]] && save_slot "$out" "$want_slot"
-  [[ -n $note ]] && set_opt "$out" @olluter_note "$note"
-  load_sessions; select_name "$out"
-  TARGET=$out; MODE=action; ACTION=0
-  FLASH=""
+  sid=${out%%|*}; name=${out#*|}
+  [[ -n $want_slot ]] && tmux set-option -q -t "$sid:" @olluter_slot "$want_slot" 2>/dev/null
+  [[ -n $note ]] && { tmux_arg "$note"; tmux set-option -q -t "$sid:" @olluter_note "$REPLY" 2>/dev/null; }
+  FILTER=all; SEARCH=""        # never hide the session that was just made
+  load_sessions
+  for i in "${!S_SID[@]}"; do [[ ${S_SID[$i]} == "$sid" ]] && SELECTED=$i; done
+  schedule_save
+  set_target; MODE=action; ACTION=0; FLASH=""
 }
 
 begin_move() {
   local i
-  if (( ${#SESSIONS[@]} == 0 )); then FLASH="${DIM}There are no sessions to reorder.$RST"; return; fi
-  if (( MAXSLOT <= FIRST_SLOT )); then FLASH="${DIM}There is only one slot, so there is nothing to reorder.$RST"; return; fi
-  MOVE_NAME=${SESSIONS[$SELECTED]}
-  MV_NAMES=(); MV_SLOTS=()
-  for i in "${!SESSIONS[@]}"; do MV_NAMES+=("${SESSIONS[$i]}"); MV_SLOTS+=("${SLOT_OF[$i]}"); done
+  if (( VISIBLE < 2 )); then flash_info "There is nothing to reorder in this view."; return; fi
+  MOVE_NAME=${SESSIONS[$SELECTED]}; MOVE_KEY=${S_KEY[$SELECTED]}
+  MV_KEYS=(); MV_SLOTS=()
+  for i in "${!SESSIONS[@]}"; do MV_KEYS+=("${S_KEY[$i]}"); MV_SLOTS+=("${SLOT_OF[$i]}"); done
   MODE=move
 }
 
-move_step() {  # $1 = -1 (up) or 1 (down): the session moves one slot; if another session is there they swap
-  local name=$MOVE_NAME i from to other
-  select_name "$name"; i=$SELECTED; from=${SLOT_OF[$i]}; to=$(( from + $1 ))
+move_step() {  # $1 = -1 (up) or 1 (down)
+  local i=$SELECTED from to other
+  from=${SLOT_OF[$i]}; to=$(( from + $1 ))
+  if filtered; then        # only trade places with rows that can be seen
+    while (( to >= FIRST_SLOT && to <= MAXSLOT )) && [[ -z ${ROW_AT[$to]:-} ]]; do to=$(( to + $1 )); done
+  fi
   (( to < FIRST_SLOT || to > MAXSLOT )) && return
-  other=${ROW_AT[$to]:-}
-  [[ -n $other ]] && save_slot "${SESSIONS[$other]}" "$from"
-  save_slot "$name" "$to"
-  load_sessions; select_name "$name"
+  other=${ALL_AT[$to]:-}
+  if [[ -n $other ]]; then set_row_slot "$other" "$from" || { flash_warn "That record could not be changed."; return; }; fi
+  set_row_slot "$i" "$to"
+  load_sessions
 }
 
 end_move() {  # $1 = keep | undo
-  local i
+  local i j
   if [[ $1 == undo ]]; then
-    for i in "${!MV_NAMES[@]}"; do save_slot "${MV_NAMES[$i]}" "${MV_SLOTS[$i]}"; done
-    load_sessions; select_name "$MOVE_NAME"
-    FLASH="${DIM}Cancelled. The order is back as it was.$RST"
+    for i in "${!MV_KEYS[@]}"; do
+      for j in "${!SESSIONS[@]}"; do
+        [[ ${S_KEY[$j]} == "${MV_KEYS[$i]}" && ${SLOT_OF[$j]} != "${MV_SLOTS[$i]}" ]] && set_row_slot "$j" "${MV_SLOTS[$i]}"
+      done
+    done
+    load_sessions
+    flash_info "Cancelled. The order is back as it was."
   else
-    FLASH="$OK$CHECK$RST Moved $BOLD$MOVE_NAME$RST to slot ${SLOT_OF[$SELECTED]}."
+    flash_ok "Moved $BOLD$MOVE_NAME$RST to slot ${SLOT_OF[$SELECTED]}."
+    schedule_save
   fi
-  MODE=list; MOVE_NAME=""
+  MODE=list; MOVE_NAME=""; MOVE_KEY=""
 }
 
-run_action() {  # $1 = 0 open, 1 rename, 2 edit note, 3 close, 4 back   (TARGET is set)
-  local name=$TARGET
-  if ! tmux has-session -t "=$name" 2>/dev/null; then
-    MODE=list; load_sessions; clamp_selection
-    FLASH="${WARN}\"$name\" isn't running anymore.$RST"; return
+cycle_filter() {
+  case $FILTER in
+    all) FILTER=active ;;
+    active) FILTER=notactive ;;
+    notactive) FILTER=archived ;;
+    *) FILTER=all ;;
+  esac
+  LIST_TOP=0
+  filter_sessions
+}
+
+search_input() {  # handle one key while MODE=search
+  case "$KEY" in
+    ENTER) MODE=list ;;
+    ESC) MODE=list; SEARCH=""; flash_info "Search cleared." ;;
+    UP) move_selection -1; return ;;
+    DOWN) move_selection 1; return ;;
+    BACKSPACE) SEARCH=${SEARCH%?} ;;
+    $'\x15') SEARCH="" ;;
+    *) if (( ${#KEY} == 1 )) && [[ $KEY != [[:cntrl:]] ]] && (( ${#SEARCH} < 100 )); then SEARCH+=$KEY; fi ;;
+  esac
+  LIST_TOP=0
+  filter_sessions
+}
+
+confirm_action() {
+  case $CONFIRM_KIND in
+    archive) archive_session ;;
+    remove) remove_saved_record ;;
+    *) close_session ;;
+  esac
+}
+
+run_action() {  # open | restore | rename | note | archive | close | remove | back
+  MODE=list
+  if (( TARGET_LIVE )) && [[ $1 != back ]] && ! tmux has-session -t "=$TARGET:" 2>/dev/null; then
+    load_sessions
+    flash_warn "\"$TARGET\" isn't running anymore."; return
   fi
   case $1 in
-    0) MODE=list; open_session "$name" ;;
-    1) MODE=list; rename_session "$name"; load_sessions; select_name "${TARGET:-$name}" ;;
-    2) MODE=list; edit_note "$name" ;;
-    3) MODE=confirm; CONFIRM=0 ;;
-    *) MODE=list ;;
+    open) open_session "$TARGET" ;;
+    restore) restore_saved ;;
+    rename) rename_row ;;
+    note) edit_note ;;
+    archive|close|remove) MODE=confirm; CONFIRM=1; CONFIRM_KIND=$1 ;;
   esac
+}
+
+action_key() {  # run the action whose key was pressed, if the row has it
+  local it k
+  case $KEY in O) k=o ;; R) k=r ;; E) k=e ;; A) k=a ;; C) k=c ;; B) k=b ;; *) k=$KEY ;; esac
+  for it in "${ACTIONS[@]}"; do
+    [[ ${it%%|*} == "$k" ]] && { run_action "${it##*|}"; return 0; }
+  done
+  [[ $k == a ]] && { MODE=list; flash_info "\"$TARGET\" is already archived or not running."; }
+  return 1
 }
 
 # ====================================================================
@@ -943,70 +2358,76 @@ run_action() {  # $1 = 0 open, 1 rename, 2 edit note, 3 close, 4 back   (TARGET 
 main() {
   screen_on
   load_sessions
-  local before selname n ticks=0
+  schedule_save
+  local ticks=0 save_ticks=0 slot try
   while true; do
     (( NEED_DRAW )) && draw
     if ! read_key 1; then
-      # idle: every second check for a resized window, every few seconds for changed sessions
-      ticks=$(( ticks + 1 ))
+      # idle: look for a resized window every second, for changed sessions every few seconds
+      ticks=$(( ticks + 1 )); save_ticks=$(( save_ticks + 1 ))
+      if (( save_ticks >= 10#$OLLUTER_SAVE_EVERY )); then
+        save_ticks=0
+        schedule_save          # quiet background snapshot, keys stay fast
+      fi
       if (( ticks >= REFRESH_SECONDS )) && [[ $MODE == list && -z $TYPED ]]; then
-        ticks=0
-        selname=${SESSIONS[$SELECTED]:-}
-        before=$SNAPSHOT; load_sessions
-        if [[ $SNAPSHOT != "$before" ]]; then
-          [[ -n $selname ]] && select_name "$selname"; clamp_selection; NEED_DRAW=1
-        fi
+        ticks=0; load_sessions; NEED_DRAW=1      # an unchanged screen is not printed again
       fi
       continue
     fi
     ticks=0
     NEED_DRAW=1
     [[ $KEY == CTRL_X ]] && quit
-    n=${#SESSIONS[@]}
 
     case "$MODE" in
-      help) MODE=list ;;
+      help)
+        case "$KEY" in
+          UP|k) HELP_TOP=$(( HELP_TOP - 1 )) ;;
+          DOWN|j) HELP_TOP=$(( HELP_TOP + 1 )) ;;
+          ' ') HELP_TOP=$(( HELP_TOP + HELP_PAGE )) ;;
+          *) MODE=list ;;
+        esac ;;
+      search) search_input ;;
       list)
         FLASH=""
         case "$KEY" in
-          UP|k)   TYPED=""; move_selection -1 ;;
-          DOWN|j) TYPED=""; move_selection 1 ;;
           [0-9])
-            local try="$TYPED$KEY"
+            try="$TYPED$KEY"
             if (( 10#$try >= FIRST_SLOT && 10#$try <= MAXSLOT )); then TYPED=$try
             elif (( 10#$KEY >= FIRST_SLOT && 10#$KEY <= MAXSLOT )); then TYPED=$KEY
-            else TYPED=""; FLASH="${WARN}There's no slot $try.$RST ${DIM}(press n for a new session)$RST"
+            else TYPED=""; flash_warn "There's no slot $try. Press n for a new session."
             fi
-            [[ -n $TYPED && -n ${ROW_AT[10#$TYPED]:-} ]] && SELECTED=${ROW_AT[10#$TYPED]} ;;
+            [[ -n $TYPED && -n ${ROW_AT[10#$TYPED]:-} ]] && SELECTED=${ROW_AT[10#$TYPED]}
+            continue ;;
           BACKSPACE)
             TYPED=${TYPED%?}
-            [[ -n $TYPED && -n ${ROW_AT[10#$TYPED]:-} ]] && SELECTED=${ROW_AT[10#$TYPED]} ;;
-          ENTER)
-            if [[ -n $TYPED && -z ${ROW_AT[10#$TYPED]:-} ]]; then   # a free slot: start a session there
-              local slot=$(( 10#$TYPED )); TYPED=""; new_session "$slot"
-            else
-              TYPED=""; (( n )) && { TARGET=${SESSIONS[$SELECTED]}; MODE=action; ACTION=0; }
+            [[ -n $TYPED && -n ${ROW_AT[10#$TYPED]:-} ]] && SELECTED=${ROW_AT[10#$TYPED]}
+            continue ;;
+          ENTER|o|O|r|R|e|E|a|A|c|C)
+            if [[ -n $TYPED && -z ${ROW_AT[10#$TYPED]:-} ]]; then     # a slot without a session
+              slot=$(( 10#$TYPED ))
+              if filtered; then flash_info "Slot $slot is not in this view. Press f or Esc to see every session."
+              elif [[ $KEY == ENTER ]]; then TYPED=""; new_session "$slot"
+              fi
+            elif (( VISIBLE )); then
+              set_target
+              if [[ $KEY == ENTER ]]; then MODE=action; ACTION=0; else TYPED=""; action_key; fi
             fi ;;
-          o|O|r|R|e|E|c|C)
-            if (( n )) && [[ -z $TYPED || -n ${ROW_AT[10#${TYPED:-0}]:-} ]]; then
-              TYPED=""; TARGET=${SESSIONS[$SELECTED]}
-              case "$KEY" in o|O) run_action 0 ;; r|R) run_action 1 ;; e|E) run_action 2 ;; *) run_action 3 ;; esac
-            fi ;;
+          UP|k)   move_selection -1 ;;
+          DOWN|j) move_selection 1 ;;
+          g|G) restore_all_lost ;;
+          f|F) cycle_filter ;;
+          /) MODE=search ;;
           n|N) TYPED=""; new_session ;;
-          m|M) TYPED=""; begin_move ;;
+          m|M) begin_move ;;
           s|S)
-            TYPED=""
-            if has_gaps; then
-              selname=${SESSIONS[$SELECTED]:-}
-              renumber; load_sessions; select_name "$selname"; LIST_TOP=0
-              FLASH="$OK$CHECK$RST Renumbered: $FIRST_SLOT to $MAXSLOT, no gaps."
-            else
-              FLASH="${DIM}Nothing to renumber: there are no gaps.$RST"
-            fi ;;
-          '?'|h|H) TYPED=""; MODE=help ;;
+            if has_gaps; then renumber; schedule_save; flash_ok "Renumbered: $FIRST_SLOT to $MAXSLOT, no gaps."
+            else flash_info "Nothing to renumber: there are no gaps."; fi ;;
+          '?'|h|H) MODE=help; HELP_TOP=0 ;;
           q|Q) quit ;;
-          ESC) TYPED="" ;;
-        esac ;;
+          ESC)
+            if [[ -n $SEARCH ]]; then SEARCH=""; LIST_TOP=0; filter_sessions; flash_info "Search cleared."; fi ;;
+        esac
+        TYPED="" ;;
       move)
         case "$KEY" in
           UP|k)   move_step -1 ;;
@@ -1016,24 +2437,19 @@ main() {
         esac ;;
       action)
         case "$KEY" in
-          LEFT|h|UP)            ACTION=$(( (ACTION + ACTION_COUNT - 1) % ACTION_COUNT )) ;;
-          RIGHT|l|TAB|DOWN)     ACTION=$(( (ACTION + 1) % ACTION_COUNT )) ;;
-          o|O) run_action 0 ;;
-          r|R) run_action 1 ;;
-          e|E) run_action 2 ;;
-          c|C) run_action 3 ;;
-          b|B|ESC|q) MODE=list ;;
-          ENTER) run_action "$ACTION" ;;
+          LEFT|h|UP)        ACTION=$(( (ACTION + ${#ACTIONS[@]} - 1) % ${#ACTIONS[@]} )) ;;
+          RIGHT|l|TAB|DOWN) ACTION=$(( (ACTION + 1) % ${#ACTIONS[@]} )) ;;
+          ESC|q|Q) MODE=list ;;
+          ENTER) KEY=${ACTIONS[$ACTION]%%|*}; action_key ;;
+          *) action_key ;;
         esac ;;
       confirm)
         case "$KEY" in
           LEFT|RIGHT|TAB|UP|DOWN|h|l) CONFIRM=$(( 1 - CONFIRM )) ;;
-          y|Y) MODE=list; close_session "$TARGET" ;;
-          ENTER)
+          *)
             MODE=list
-            if (( CONFIRM == 0 )); then close_session "$TARGET"
-            else FLASH="${DIM}Cancelled. Nothing was closed.$RST"; fi ;;
-          *) MODE=list; FLASH="${DIM}Cancelled. Nothing was closed.$RST" ;;
+            if [[ $KEY == [yY] || ( $KEY == ENTER && $CONFIRM == 0 ) ]]; then confirm_action
+            else flash_info "Cancelled. Nothing was changed."; fi ;;
         esac ;;
     esac
   done

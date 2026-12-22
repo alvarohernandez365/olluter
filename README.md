@@ -2,11 +2,13 @@
 
 **olluter** is a simple menu for your terminal sessions.
 
-Type `olluter` and you get a dashboard of every session running on the computer. Pick one with the arrow keys (or type its number) and its **details and your own note appear on the right**. Then press **Enter** to **Open**, **Rename**, **Edit note** or **Close** it.
+Type `olluter` and you get a dashboard of every session on the computer. Pick one with the arrow keys (or type its number) and its **details, your own note and a glimpse of its screen appear on the right**. Then press **o** to open it, or **Enter** to see everything you can do with it.
+
+If the computer restarts, your sessions are not lost: olluter keeps a record of each one and can **bring them back**, with their windows, folders, names, notes and old screen text.
 
 Behind the scenes it uses a tool called *tmux*, but you don't need to know anything about tmux to use olluter.
 
-![The olluter dashboard: sessions on the left, details and note on the right, all keys at the bottom](screenshots/1-dashboard.png)
+![The olluter dashboard: sessions on the left, details and a glimpse of the screen on the right, keys at the bottom](screenshots/1-dashboard.png)
 
 | Pick what to do | Write a note | Every key, any time (`?`) |
 |---|---|---|
@@ -106,7 +108,7 @@ bash install.sh            # or: bash install.sh --user
 olluter --version
 ```
 
-You should see `olluter 1.4.0`.
+You should see `olluter 2.0.0`.
 
 If you see **"command not found"**, close the terminal, open a new one, and try again. (When you install with `--user`, the installer adds olluter to your settings, and a new terminal picks that up.)
 
@@ -126,16 +128,27 @@ olluter --install-tmux
 olluter
 ```
 
-You'll see the dashboard. On the **left** is the list of live sessions, with the first one highlighted. On the **right** are that session's details and its note. At the **bottom** is a box with every key, grouped by what it does. If there are no sessions yet, you'll see a short welcome instead.
+You'll see the dashboard. On the **left** is the list of sessions, with one highlighted. On the **right** are its details, its note and the end of its screen. At the **bottom** are the keys you need most. If there are no sessions yet, you'll see a short welcome instead.
 
-On a narrow screen the note panel moves **below** the list, and on a very small one the key box shrinks to a single line. Press **?** for the full list of keys at any time.
+Each session shows its state:
+
+| State | What it means |
+|---|---|
+| **● Active** | it is open somewhere, or printed something in the last 10 minutes |
+| **○ Not active** | it is still running, but quiet |
+| **▪ Archived** | it is not running; its record is kept, so you can bring it back |
+| **✕ Not running** | it stopped because the computer (or tmux) restarted; you can bring it back |
+
+Press **f** to show only the active, not active or archived ones, and **f** again until you're back at all of them. Press **/** to search names and notes.
+
+On a narrow screen the details move **below** the list. Press **?** for the full list of keys at any time (arrows and space scroll it).
 
 ### Make your first session
 
 1. Press **n**.
 2. Type a name, like `backup`, and press **Enter**. (Or just press Enter and olluter picks a name.)
 3. olluter asks *"Add a note? (optional)"*. Type a reminder of what the session is for and press **Enter**, or press **Enter** to skip.
-4. The **Open / Rename / Edit note / Close / Back** buttons appear with **Open** highlighted. Press **Enter** to open it.
+4. The **Open / Rename / Edit note / Archive / Close / Back** buttons appear with **Open** highlighted. Press **Enter** to open it.
 
 You're now inside the session. It looks like a normal terminal with a green bar at the bottom. Run whatever you like there.
 
@@ -162,22 +175,31 @@ A note is a short reminder that stays with the session, for example *"Customer d
 
 Notes can be added at any time, even long after the session started. A **✎** next to a session in the list means it has a note. A note is one paragraph (up to about 400 characters); long notes wrap in the panel.
 
-The note is saved inside tmux with the session, so it's still there after you quit olluter and open it again, and it disappears when the session is closed.
+The note is saved inside tmux with the session, so it's still there after you quit olluter and open it again. olluter also keeps a copy in its saved records, so the note survives even a restart (see [saving and restoring](#if-the-computer-restarts-saving-and-restoring)).
 
 ### Rename a session
 
 Highlight it and press **r** (*rename*). The current name is shown; change it and press **Enter** (**Esc** cancels). The session keeps its slot number and its note, and everything running inside it keeps running. Names can't contain `.` or `:` (olluter swaps them for `-`).
 
+### Archive a session (put it away, keep it)
+
+Done for now, but you may want it again? Highlight it and press **a** (*archive*). olluter asks first, saves its record, and then closes it. If the record can't be saved, the session is not closed.
+
+It stays in the list as **Archived**. Highlight it and press **o** to bring it back. You can also rename it (**r**), change its note (**e**) or remove its record (**c**).
+
+A session that ends by itself, for example because you typed `exit`, is archived too.
+
 ### Close a session for good
 
-1. Highlight it (arrows or number) and press **c**. (Or press **Enter**, move to **Close** with the arrow keys, and press **Enter**.)
-2. olluter asks you to confirm.
-3. *"Close ...? Everything running inside it will stop."* has **Yes, close it** highlighted. Press **Enter** (or **y**) to close it. To cancel, press **Esc** or **n**.
-4. You'll see *"✓ Closed ... Its slot stays free."*
+1. Highlight it and press **c**.
+2. olluter asks: *"Close ...? Everything in it stops, and its record is removed."* Press **y** to close it. Anything else, also **Enter**, keeps it.
+3. You'll see *"✓ Closed ... Its slot stays free."*
+
+A closed session can't be brought back. If you're not sure, archive it instead.
 
 ### Session numbers stay put
 
-Every session keeps its number (its *slot*) for as long as it runs. If you close session **1**, slot 1 is shown as **(free)** and session **2** is still number **2**.
+Every session keeps its number (its *slot*), also while it is archived. If you close session **1**, slot 1 is shown as **(free)** and session **2** is still number **2**.
 
 - A new session (**n**) takes the **first free slot**, so it would go into slot 1.
 - Want a new session in a specific free slot? Type that number and press **Enter**.
@@ -197,6 +219,39 @@ Want a different order, say your most important session at the top?
 When the session you move meets another one, the two simply swap numbers. If it meets a free slot, it moves into it. The new order is saved and stays after you quit olluter.
 
 ![Reordering: the moving session is orange](screenshots/6-reorder.png)
+
+### If the computer restarts: saving and restoring
+
+A restart ends every session. olluter keeps a small record of each one in `~/.local/state/olluter`, so you can bring them back.
+
+**After a restart**, start olluter. The sessions that stopped are marked **✕ Not running**.
+
+![After a restart: the sessions that stopped, and what was in them](screenshots/7-after-restart.png)
+
+- Press **g** to bring them **all** back.
+- Or highlight one and press **o** to bring back just that one.
+- Without the menu: `olluter --restore` brings them all back.
+
+You get the windows, panes, folders, names, note and number, and the old screen text so you can see where you were. Each window also tells you what was running, for example `Was running: npm start (not started again)`. **olluter never starts your programs again by itself.** You do that when you're ready.
+
+**When it saves.** While the menu is open: after every change you make, and every 30 seconds. To save every 5 minutes with the menu closed too, run this once:
+
+```bash
+olluter --autosave on
+```
+
+It sets up a small timer for your own user account (systemd, or cron on a Mac and other systems without it). It needs no admin password. `olluter --autosave off` removes it, and `olluter --autosave` tells you whether it's on. On some servers these timers pause while you're logged out; olluter tells you if that's the case, and how to change it.
+
+You can also save at any moment with `olluter --save`. It says nothing when all is well.
+
+**What cannot be saved: the running programs themselves.** A half-finished download or build doesn't continue. The record shows you what was running and what was on the screen, and you start it again.
+
+**Good to know**
+
+- The last 2000 lines of every screen and the full command that was running are in the record. If you type passwords on the command line, they can end up there. Only you can read these files.
+- If a folder no longer exists, that window starts in your home folder, and `olluter --restore` tells you which one.
+- olluter never touches a session that is running, and never makes a second copy of one.
+- A damaged record is skipped. The others still work.
 
 ### Leave olluter
 
@@ -240,15 +295,19 @@ Press **?** in olluter to see this list on screen.
 
 | Press | What happens |
 |---|---|
-| **↑ ↓** or a **number** | move the highlight. The details and note on the right follow it. |
-| **Enter** | actions menu: **Open**, **Rename**, **Edit note**, **Close**, **Back** (on a free slot: start a new session there) |
-| **o** | **open** the highlighted session |
+| **↑ ↓** or a **number** | move the highlight. The details on the right follow it. |
+| **Enter** | everything you can do with it (on a free slot: start a new session there) |
+| **o** | **open** it. If it's not running: bring it back |
 | **r** | **rename** it |
 | **e** | **edit** its note |
-| **c** | **close** it (asks first) |
+| **a** | **archive** it: save it, then close it (asks first) |
+| **c** | **close** it for good, together with its record. If it's not running: remove its record (asks first) |
+| **g** | bring back **all** sessions that stopped with a restart |
 | **n** | start a **new** session (name, then optional note) in the first free slot |
+| **f** | **filter**: all, active, not active, archived |
+| **/** | search names and notes (**Esc** clears the search) |
 | **m** | **move**: change the order of sessions (the row turns orange; see below) |
-| **s** | re**s**lot: renumber to close the gaps left by closed sessions |
+| **s** | renumber, to close the gaps left by closed sessions |
 | **?** | show all keys and tips |
 | **Ctrl-x** or **q** | leave olluter (your sessions keep running) |
 
@@ -267,7 +326,7 @@ The list refreshes by itself every few seconds.
 | Press | What happens |
 |---|---|
 | **← →** then **Enter** | pick a button |
-| **o r e c** | open, rename, edit note, close, straight away |
+| **o r e a c** | open, rename, edit note, archive, close, straight away |
 | **b** or **Esc** | back to the list |
 
 **While typing a name or note**
@@ -295,11 +354,12 @@ The list refreshes by itself every few seconds.
 **Uninstall:**
 
 ```bash
+olluter --autosave off              # if you turned automatic saving on
 sudo rm /usr/local/bin/olluter      # if you installed normally
 rm ~/.local/bin/olluter             # if you installed with --user
 ```
 
-Uninstalling olluter doesn't touch your sessions or tmux. (If you used `--user`, you can also delete the line marked `# added by olluter installer` from `~/.bashrc`, `~/.zshrc` and `~/.profile`.)
+Uninstalling olluter doesn't touch your sessions or tmux, and your saved records stay in `~/.local/state/olluter` — delete that folder to remove them too. (If you used `--user`, you can also delete the line marked `# added by olluter installer` from `~/.bashrc`, `~/.zshrc` and `~/.profile`.)
 
 ---
 
@@ -317,10 +377,7 @@ Look at the message under the list. If olluter couldn't close it, it says so and
 **Weird symbols instead of lines and arrows**
 Your terminal isn't set to UTF-8. olluter normally notices this and switches to plain `+ - |` characters. If it doesn't, run `export LANG=C.UTF-8` before `olluter`.
 
-**The `r` key doesn't refresh any more**
-`r` now means **rename**. The list refreshes by itself every few seconds.
-
-**"● in use" next to a session**
+**A session says "open right now" (◆ in the list)**
 Another person, or another terminal window of yours, is looking at that session right now. You can still open it; you'll both see and type on the same screen.
 
 **I don't see a session I know is running**
@@ -336,4 +393,17 @@ olluter refreshes every few seconds while you're not pressing keys, so new sessi
 
 ## For the curious
 
-olluter is a single bash script. It runs `tmux list-sessions`, `tmux attach-session`, `tmux new-session` and `tmux kill-session` for you. Slot numbers and notes are stored as tmux user options (`@olluter_slot` and `@olluter_note`) on each session, so there is no separate file or database to look after. Set `OLLUTER_REFRESH=10` to refresh the list every 10 seconds instead of 3, `OLLUTER_FIRST_SLOT=0` to count from 0, and `NO_COLOR=1` to turn off colors.
+olluter is a single bash script. It runs `tmux list-sessions`, `tmux attach-session`, `tmux new-session` and `tmux kill-session` for you. Slot numbers and notes are stored as tmux user options (`@olluter_slot` and `@olluter_note`) on each session. Saved records are plain text files in `~/.local/state/olluter/records` (or under `$XDG_STATE_HOME`), one per session. Each has a checksum, so a damaged one is noticed, and is written to a temporary file first, so it is never half-written.
+
+Settings, for example `OLLUTER_REFRESH=10 olluter`:
+
+| Setting | What it does |
+|---|---|
+| `OLLUTER_ACTIVE_MINUTES=10` | how long a session may be quiet before it's "Not active" (0: only sessions open somewhere are active) |
+| `OLLUTER_SAVE_EVERY=30` | seconds between saves while the menu is open |
+| `OLLUTER_REFRESH=3` | seconds between refreshes of the list |
+| `OLLUTER_FIRST_SLOT=1` | set to 0 to count from 0 |
+| `OLLUTER_AUTOSAVE=cron` | make `--autosave on` use cron instead of systemd |
+| `NO_COLOR=1` | no colors |
+
+To check a change, run `make check` (it needs tmux and python3, and never touches your own sessions).
