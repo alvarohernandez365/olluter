@@ -2,7 +2,7 @@
 Waits always look for a result on the screen, with a time limit; never a fixed pause."""
 import fcntl, glob, os, pty, re, select, struct, subprocess, sys, termios, time
 script, recdir = sys.argv[1:3]
-LIMIT = 30
+LIMIT = int(os.environ.get('OLLUTER_TEST_LIMIT', 30))
 KEYS = {'UP': b'\x1b[A', 'DOWN': b'\x1b[B', 'LEFT': b'\x1b[D', 'RIGHT': b'\x1b[C', 'ENTER': b'\r', 'ESC': b'\x1b', 'CTRL-U': b'\x15', 'CTRL-X': b'\x18'}
 
 def tmux(*args):

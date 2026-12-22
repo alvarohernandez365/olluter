@@ -4,10 +4,10 @@
 # run side by side, each with a private tmux server and a throwaway HOME.
 # The default tmux server, the real crontab and systemd are never touched.
 #   bash tests/run.sh            everything
-#   bash tests/run.sh menu       one part (core, restore, menu, screen, autosave)
+#   bash tests/run.sh menu       one part (core, restore, menu, screen, autosave, servers, lost)
 
 cd "$(dirname "$0")" || exit 1
-PARTS=("$@"); [ $# -gt 0 ] || PARTS=(core restore menu screen autosave)
+PARTS=("$@"); [ $# -gt 0 ] || PARTS=(core restore menu screen autosave servers lost)
 LOGS=$(mktemp -d) || exit 1
 trap 'rm -rf "$LOGS"' EXIT
 PIDS=()

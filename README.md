@@ -6,6 +6,8 @@ Type `olluter` and you get a dashboard of every session on the computer. Pick on
 
 If the computer restarts, your sessions are not lost: olluter keeps a record of each one and can **bring them back**, with their windows, folders, names, notes and old screen text.
 
+Have more than one server? olluter can show **all of them in one dashboard**, over SSH, and keep a copy of their records in case one is offline.
+
 Behind the scenes it uses a tool called *tmux*, but you don't need to know anything about tmux to use olluter.
 
 ![The olluter dashboard: sessions on the left, details and a glimpse of the screen on the right, keys at the bottom](screenshots/1-dashboard.png)
@@ -23,9 +25,10 @@ Behind the scenes it uses a tool called *tmux*, but you don't need to know anyth
 3. [Install](#3-install)
 4. [Use it, step by step](#4-use-it-step-by-step)
 5. [Windows: more than one screen inside a session](#5-windows-more-than-one-screen-inside-a-session)
-6. [All the keys](#6-all-the-keys)
-7. [Update or uninstall](#7-update-or-uninstall)
-8. [Troubleshooting](#8-troubleshooting)
+6. [Several servers in one dashboard](#6-several-servers-in-one-dashboard)
+7. [All the keys](#7-all-the-keys)
+8. [Update or uninstall](#8-update-or-uninstall)
+9. [Troubleshooting](#9-troubleshooting)
 
 ---
 
@@ -108,7 +111,7 @@ bash install.sh            # or: bash install.sh --user
 olluter --version
 ```
 
-You should see `olluter 2.0.0`.
+You should see `olluter 2.1.0`.
 
 If you see **"command not found"**, close the terminal, open a new one, and try again. (When you install with `--user`, the installer adds olluter to your settings, and a new terminal picks that up.)
 
@@ -287,7 +290,58 @@ Typing `exit` in a window closes that window, and closing the last window ends t
 
 ---
 
-## 6. All the keys
+## 6. Several servers in one dashboard
+
+olluter can show the sessions of your other computers next to the ones on this one. Every key works on them too: open, rename, note, archive, close, bring back. **Ctrl-b** then **d** always brings you back to the dashboard.
+
+![Three servers in one dashboard; one of them is offline and shown from its saved copy](screenshots/8-servers.png)
+
+### Add a server
+
+You need to be able to sign in to it with an **SSH key**, without typing a password (`ssh-copy-id you@your-server` sets that up). Then, once:
+
+```bash
+olluter --server add cube you@192.168.1.20
+```
+
+`cube` is the name you'll see in the menu. If olluter isn't on that server yet, it offers to put it there, for your account only and without an admin password, and to save its sessions every 5 minutes. tmux has to be installed there already. Two options: `--key FILE` for a key that isn't your usual one, and `--port N`.
+
+| Command | What it does |
+|---|---|
+| `olluter --server list` | show the servers, and whether they answer |
+| `olluter --server update` | put this version of olluter on all of them (or on one: add its name) |
+| `olluter --server name desk` | what to call *this* computer in the menu |
+| `olluter --server remove cube` | take a server out of the menu; nothing on it changes |
+
+### Use it
+
+- With all servers on screen, the rows are simply counted from top to bottom, so those numbers can shift. Press **v** to see one server at a time, with its own fixed numbers and free slots, and **v** again until you're back at all of them.
+- **n** asks on which server the new session should run.
+- **g** brings back the stopped sessions of every server on screen.
+- **m** changes the order within one server.
+
+You only need to set this up on the computer where you use the dashboard. You can still run `olluter` on each server itself.
+
+### When a server is offline
+
+Its sessions stay in the list as **Offline**, with their notes, folders and the last screen text that was saved. Nothing can be changed until it answers again, with one exception: press **o** to bring a session back **on another server**, from its copy. The original record stays as it was, so if both come back you have two.
+
+If a server loses its disk, its old records are not thrown away here. They show up as **Saved copy**, and **o** brings them back on any server.
+
+A session can't move while it runs: you get its windows, folders, note and old screen text, and start the programs again yourself. Folders that don't exist on the other server become your home folder.
+
+The copies are refreshed while the menu is open, and every 5 minutes if you turned on `olluter --autosave on` on the dashboard computer.
+
+**Good to know**
+
+- olluter uses your own `ssh` and its settings, opens no ports and stores no passwords. Nothing keeps running on the servers in between, apart from the small save timer.
+- The copies hold the same things as the records, screen text included. They are in `~/.local/state/olluter/servers` and only you can read them.
+- A slow or offline server never holds up the menu.
+- If you update olluter here, run `olluter --server update` as well.
+
+---
+
+## 7. All the keys
 
 Press **?** in olluter to see this list on screen.
 
@@ -305,7 +359,8 @@ Press **?** in olluter to see this list on screen.
 | **g** | bring back **all** sessions that stopped with a restart |
 | **n** | start a **new** session (name, then optional note) in the first free slot |
 | **f** | **filter**: all, active, not active, archived |
-| **/** | search names and notes (**Esc** clears the search) |
+| **v** | with other servers added: show all of them, or one at a time |
+| **/** | search names, notes and server names (**Esc** clears the search) |
 | **m** | **move**: change the order of sessions (the row turns orange; see below) |
 | **s** | renumber, to close the gaps left by closed sessions |
 | **?** | show all keys and tips |
@@ -347,7 +402,7 @@ The list refreshes by itself every few seconds.
 
 ---
 
-## 7. Update or uninstall
+## 8. Update or uninstall
 
 **Update:** run the install command from step 3 again. It replaces the old version.
 
@@ -356,14 +411,14 @@ The list refreshes by itself every few seconds.
 ```bash
 olluter --autosave off              # if you turned automatic saving on
 sudo rm /usr/local/bin/olluter      # if you installed normally
-rm ~/.local/bin/olluter             # if you installed with --user
+rm ~/.local/bin/olluter             # if you installed with --user, or on a server added with --server
 ```
 
 Uninstalling olluter doesn't touch your sessions or tmux, and your saved records stay in `~/.local/state/olluter` — delete that folder to remove them too. (If you used `--user`, you can also delete the line marked `# added by olluter installer` from `~/.bashrc`, `~/.zshrc` and `~/.profile`.)
 
 ---
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 **"You are already inside a tmux session"**
 You started olluter from inside a session. Press **Ctrl-b** then **d** to step out, then type `olluter` again.
@@ -383,6 +438,15 @@ Another person, or another terminal window of yours, is looking at that session 
 **I don't see a session I know is running**
 Each user on a computer has their own sessions. olluter shows the sessions of the user you're logged in as. If the session was started by another user (or with `sudo`), log in as that user to see it.
 
+**A server says "sign-in refused"**
+Try `ssh you@your-server` by hand. If it asks for a password, run `ssh-copy-id you@your-server` once. A key with a passphrase works while your SSH agent has it.
+
+**A server says "olluter there is too old"**
+Run `olluter --server update`.
+
+**TrueNAS**
+Its home folders don't allow programs, so typing `olluter` there does nothing. In the dashboard it works like any other server. On the TrueNAS box itself, use `bash ~/.local/bin/olluter`. After a system update, `olluter --server update` puts it back if it's gone.
+
 **Ctrl-b d doesn't bring me back**
 Make sure you let go of Ctrl and b *before* pressing d. If you're connected through another tool that also uses Ctrl-b, press Ctrl-b twice, then d.
 
@@ -394,6 +458,8 @@ olluter refreshes every few seconds while you're not pressing keys, so new sessi
 ## For the curious
 
 olluter is a single bash script. It runs `tmux list-sessions`, `tmux attach-session`, `tmux new-session` and `tmux kill-session` for you. Slot numbers and notes are stored as tmux user options (`@olluter_slot` and `@olluter_note`) on each session. Saved records are plain text files in `~/.local/state/olluter/records` (or under `$XDG_STATE_HOME`), one per session. Each has a checksum, so a damaged one is noticed, and is written to a temporary file first, so it is never half-written.
+
+For other servers it runs `ssh`, and starts `olluter --agent` there, which answers one question and ends. Names and notes travel as plain data, never as part of a command, and everything a server sends back is treated as text only.
 
 Settings, for example `OLLUTER_REFRESH=10 olluter`:
 
