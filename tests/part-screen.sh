@@ -17,7 +17,7 @@ for cols, rows in ((44, 18), (60, 20), (80, 24), (100, 24), (130, 36), (220, 60)
         body = [l for l in lines if l.startswith('  │')]
         assert body and len({len(l) for l in body}) == 1 and all(l.endswith('│') for l in body), '%dx%d is crooked:\n%s' % (cols, rows, s)
         before = s; m.key('DOWN').wait('a change', lambda s: s != before)
-    for key, text in (('ENTER', 'What do you want'), ('b', 'Actions'), ('c', 'No, go back'), ('n', 'Cancelled'), ('?', 'all keys')):
+    for key, text in ((' ', 'What do you want'), ('b', 'More actions'), ('c', 'No, go back'), ('n', 'Cancelled'), ('?', 'all keys')):
         m.key(key).see(text); assert m.scrolled == 0, '%dx%d scrolled after %s' % (cols, rows, key)
     seen = ''                                     # the help can be read to its last line
     while 'more lines below' in m.screen():

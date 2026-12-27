@@ -2,11 +2,11 @@
 
 **olluter** is a simple menu for your terminal sessions.
 
-Type `olluter` and you get a dashboard of every session on the computer. Pick one with the arrow keys (or type its number) and its **details, your own note and a glimpse of its screen appear on the right**. Then press **o** to open it, or **Enter** to see everything you can do with it.
+Type `olluter` and you get a dashboard of every session on the computer. Pick one with the arrow keys (or type its number) and its **details, your own note and a glimpse of its screen appear on the right**. Then press **Enter** to open it, or **Space** to see everything you can do with it.
 
 If the computer restarts, your sessions are not lost: olluter keeps a record of each one and can **bring them back**, with their windows, folders, names, notes and old screen text.
 
-Have more than one server? olluter can show **all of them in one dashboard**, over SSH, and keep a copy of their records in case one is offline.
+Have more than one server? olluter shows **all of them in one dashboard, whichever one you sign in to**. You can **move a session to another server**, and a Claude Code session goes on there with the same conversation.
 
 Behind the scenes it uses a tool called *tmux*, but you don't need to know anything about tmux to use olluter.
 
@@ -111,7 +111,7 @@ bash install.sh            # or: bash install.sh --user
 olluter --version
 ```
 
-You should see `olluter 2.1.0`.
+You should see `olluter 3.0.0`.
 
 If you see **"command not found"**, close the terminal, open a new one, and try again. (When you install with `--user`, the installer adds olluter to your settings, and a new terminal picks that up.)
 
@@ -138,11 +138,11 @@ Each session shows its state:
 | State | What it means |
 |---|---|
 | **● Active** | it is open somewhere, or printed something in the last 10 minutes |
-| **○ Not active** | it is still running, but quiet |
+| **○ Quiet** | it is still running, but quiet |
 | **▪ Archived** | it is not running; its record is kept, so you can bring it back |
 | **✕ Not running** | it stopped because the computer (or tmux) restarted; you can bring it back |
 
-Press **f** to show only the active, not active or archived ones, and **f** again until you're back at all of them. Press **/** to search names and notes.
+Press **f** to show only the active, quiet or archived ones, and **f** again until you're back at all of them. Press **/** to search names and notes.
 
 On a narrow screen the details move **below** the list. Press **?** for the full list of keys at any time (arrows and space scroll it).
 
@@ -166,7 +166,7 @@ You're back on the olluter list, and it says *"Back from backup. It's still runn
 ### Open a session again
 
 1. Move the highlight to it with the **↑ ↓ arrow keys** (or type its **number**, like `2`).
-2. Press **o** to go straight in. (Or press **Enter** for the buttons, then **Enter** again on **Open**.)
+2. Press **Enter** (or **o**) to go in.
 
 ### Add or change a note
 
@@ -215,9 +215,9 @@ The numbers are saved inside tmux itself, so they stay the same if you quit and 
 
 Want a different order, say your most important session at the top?
 
-1. Highlight the session and press **m** (*move*). Its row turns **orange**.
-2. Press **↑** or **↓**. The session moves one place each time, and the numbers update straight away, so the list always shows the real order.
-3. Press **Enter** to drop it there. Press **Esc** instead to cancel, and everything goes back to how it was.
+Highlight the session and hold **Shift** while you press **↑** or **↓**. It moves one place each time, and the numbers update straight away.
+
+Some terminals keep those keys to themselves. Then press **p** (*position*): the row turns **orange**. Move it with **↑** and **↓**, press **Enter** to drop it, or **Esc** to put everything back as it was.
 
 When the session you move meets another one, the two simply swap numbers. If it meets a free slot, it moves into it. The new order is saved and stays after you quit olluter.
 
@@ -315,12 +315,48 @@ olluter --server add cube you@192.168.1.20
 
 ### Use it
 
+- **m** moves a session to another server (see below).
 - With all servers on screen, the rows are simply counted from top to bottom, so those numbers can shift. Press **v** to see one server at a time, with its own fixed numbers and free slots, and **v** again until you're back at all of them.
 - **n** asks on which server the new session should run.
 - **g** brings back the stopped sessions of every server on screen.
-- **m** changes the order within one server.
+- **Shift** with **↑ ↓** changes the order within one server.
 
-You only need to set this up on the computer where you use the dashboard. You can still run `olluter` on each server itself.
+### See the same servers everywhere
+
+Set the servers up on one computer. Then run this there, once:
+
+```bash
+olluter --server share
+```
+
+From then on it doesn't matter where you sign in: `olluter` shows the same servers in the same order on every one of them, with **you are here** next to the one you are on. It works directly between the servers, so it doesn't depend on any one of them being on.
+
+What it does, after asking:
+
+- It puts this version of olluter on servers that have an older one.
+- Each server makes a key of its own (`~/.ssh/olluter_ed25519`). The private half never leaves that server.
+- Each server accepts the keys of the others, for a terminal and commands only, and learns who the others are. Lines you already have stay as they are.
+- Then it checks every connection, in every direction, and tells you what works.
+
+**Know what this means:** whoever gets into your account on one of these servers can then reach your account on the others.
+
+Run it again after you add a server, or when one was off. If it can't tell how the others reach this computer, add that: `olluter --server share you@this-address`. To take a server out again on all of them, and stop accepting its key: `olluter --server remove NAME --everywhere`.
+
+### Move a session to another server
+
+![Moving a session: what goes along is on the right, and the safe answer is No](screenshots/9-move.png)
+
+1. Highlight it and press **m**.
+2. Choose the server.
+3. olluter asks whether the **project folder** should go along, and suggests the one that fits. You can choose another one, or none.
+4. Read what will happen on the right, and press **y**.
+
+The name, the note, the windows and the old screen text always go along. The session on the old server is archived, but only once the new one runs. If anything goes wrong before that, or you press **Esc**, the original simply keeps running.
+
+- **Claude Code** goes on with the same conversation, by itself. If it is working at that moment, olluter warns you: the move cuts that short. Claude has to be installed on the other server, and you have to be signed in to it there. Claude may first ask whether you trust the folder (in a home folder it always does); open the session to answer. It starts as plain `claude --resume`, without other options you may have used.
+- **Other programs** can't move while they run. Each window tells you what was running, and you start it again.
+- **A folder that is there already** is only added to when you say so. Files that are newer there stay. Files that are replaced are kept in `~/.local/state/olluter/replaced`.
+- The folder also stays on the old server, so afterwards you have two. Work on the one where the session is.
 
 ### When a server is offline
 
@@ -337,7 +373,7 @@ The copies are refreshed while the menu is open, and every 5 minutes if you turn
 - olluter uses your own `ssh` and its settings, opens no ports and stores no passwords. Nothing keeps running on the servers in between, apart from the small save timer.
 - The copies hold the same things as the records, screen text included. They are in `~/.local/state/olluter/servers` and only you can read them.
 - A slow or offline server never holds up the menu.
-- If you update olluter here, run `olluter --server update` as well.
+- If you update olluter here, run `olluter --server update` (or `share`) as well.
 
 ---
 
@@ -350,18 +386,20 @@ Press **?** in olluter to see this list on screen.
 | Press | What happens |
 |---|---|
 | **↑ ↓** or a **number** | move the highlight. The details on the right follow it. |
-| **Enter** | everything you can do with it (on a free slot: start a new session there) |
-| **o** | **open** it. If it's not running: bring it back |
+| **Enter** or **o** | **open** it. If it's not running: bring it back. (On a free slot: start a new session there) |
+| **Space** | everything you can do with it |
+| **m** | **move** it to another server |
 | **r** | **rename** it |
 | **e** | **edit** its note |
 | **a** | **archive** it: save it, then close it (asks first) |
 | **c** | **close** it for good, together with its record. If it's not running: remove its record (asks first) |
 | **g** | bring back **all** sessions that stopped with a restart |
 | **n** | start a **new** session (name, then optional note) in the first free slot |
-| **f** | **filter**: all, active, not active, archived |
+| **f** | **filter**: all, active, quiet, archived |
 | **v** | with other servers added: show all of them, or one at a time |
 | **/** | search names, notes and server names (**Esc** clears the search) |
-| **m** | **move**: change the order of sessions (the row turns orange; see below) |
+| **Shift** + **↑ ↓** | change the order of sessions |
+| **p** | the same for terminals without those keys (the row turns orange; see below) |
 | **s** | renumber, to close the gaps left by closed sessions |
 | **?** | show all keys and tips |
 | **Ctrl-x** or **q** | leave olluter (your sessions keep running) |
@@ -373,7 +411,7 @@ The list refreshes by itself every few seconds.
 | Press | What happens |
 |---|---|
 | **↑ ↓** | move the session up or down one place; the numbers update |
-| **Enter** (or **m**) | drop it here |
+| **Enter** (or **p**) | drop it here |
 | **Esc** | cancel and restore the old order |
 
 **In the actions menu**
@@ -381,7 +419,7 @@ The list refreshes by itself every few seconds.
 | Press | What happens |
 |---|---|
 | **← →** then **Enter** | pick a button |
-| **o r e a c** | open, rename, edit note, archive, close, straight away |
+| **o m r e a c** | open, move, rename, edit note, archive, close, straight away |
 | **b** or **Esc** | back to the list |
 
 **While typing a name or note**
@@ -445,7 +483,7 @@ Try `ssh you@your-server` by hand. If it asks for a password, run `ssh-copy-id y
 Run `olluter --server update`.
 
 **TrueNAS**
-Its home folders don't allow programs, so typing `olluter` there does nothing. In the dashboard it works like any other server. On the TrueNAS box itself, use `bash ~/.local/bin/olluter`. After a system update, `olluter --server update` puts it back if it's gone.
+Its home folders don't allow programs, so typing `olluter` there does nothing. In the dashboard it works like any other server. On the TrueNAS box itself, `olluter --server share` sets up a shortcut so that typing `olluter` works too; without it, use `bash ~/.local/bin/olluter`. After a system update, `olluter --server update` puts it back if it's gone.
 
 **Ctrl-b d doesn't bring me back**
 Make sure you let go of Ctrl and b *before* pressing d. If you're connected through another tool that also uses Ctrl-b, press Ctrl-b twice, then d.
@@ -465,11 +503,12 @@ Settings, for example `OLLUTER_REFRESH=10 olluter`:
 
 | Setting | What it does |
 |---|---|
-| `OLLUTER_ACTIVE_MINUTES=10` | how long a session may be quiet before it's "Not active" (0: only sessions open somewhere are active) |
+| `OLLUTER_ACTIVE_MINUTES=10` | how long a session may be quiet before it's "Quiet" (0: only sessions open somewhere are active) |
 | `OLLUTER_SAVE_EVERY=30` | seconds between saves while the menu is open |
 | `OLLUTER_REFRESH=3` | seconds between refreshes of the list |
 | `OLLUTER_FIRST_SLOT=1` | set to 0 to count from 0 |
 | `OLLUTER_AUTOSAVE=cron` | make `--autosave on` use cron instead of systemd |
+| `OLLUTER_CLAUDE=claude` | how Claude Code is called on this computer |
 | `NO_COLOR=1` | no colors |
 
 To check a change, run `make check` (it needs tmux and python3, and never touches your own sessions).

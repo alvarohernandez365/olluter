@@ -14,7 +14,7 @@ for h in ('one', 'two'):
     assert rc == 0 and 'Added ' + h in out and 'Automatic saving is on' in out, out
     assert open(hpath(h, 'home/.local/bin/olluter')).read() == open(script).read()
 assert cli('--server', 'name', 'home')[0] == 0
-rc, out = cli('--server', 'list'); assert 'home   (this computer)' in out and 'one   me@one   olluter 2.' in out and 'two   me@two' in out, out
+rc, out = cli('--server', 'list'); assert 'home   (this computer)' in out and 'one   me@one   olluter 3.' in out and 'two   me@two' in out, out
 for bad in (('ONE', 'me@two'), ('a b', 'me@two'), ('x', '-oProxyCommand=touch /tmp/no'), ('x', 'a;b'), ('x', 'me@nowhere'), ('x',), ('x', 'me@two', '--port', '1;2'), ('x', 'me@two', '--key', '/no/key')):
     rc, out = cli('--server', 'add', *bad, '-y'); assert rc != 0 and 'Added' not in out, (bad, out)
 flag('two', 'denied'); rc, out = cli('--server', 'add', 'x', 'me@two', '-y'); assert rc == 1 and 'ssh-copy-id me@two' in out, out
@@ -23,7 +23,7 @@ rc, out = cli('--server', 'remove', 'two'); out2 = cli('--server', 'list')[1]; a
 assert cli('--server', 'remove', 'two')[0] == 1
 assert cli('--server', 'add', 'two', 'me@two')[0] == 0                # olluter is there already: no question
 f = hpath('two', 'home/.local/bin/olluter'); os.chmod(f, 0o644)            # like a home folder that allows no programs
-assert '2 sessions' not in cli('--server', 'list')[1] and 'two   me@two   olluter 2.' in cli('--server', 'list')[1]
+assert '2 sessions' not in cli('--server', 'list')[1] and 'two   me@two   olluter 3.' in cli('--server', 'list')[1]
 subprocess.run(['bash', f, '--autosave', 'on'], env=dict(henv('two'), XDG_CONFIG_HOME=hpath('two', 'cfg')), stdout=subprocess.DEVNULL)
 unit = open(hpath('two', 'cfg/systemd/user/olluter-save.service')).read(); assert re.search(r'ExecStart=/\S*bash "[^"]*/olluter" --save', unit), unit
 rc, out = cli('--server', 'update'); assert rc == 0 and out.count('is on') == 2, out
@@ -65,13 +65,13 @@ m.key('v').see('home', '[All 1]').gone('jobs')
 m.key('v').see('[All 1]', 'jobs', '(free)'); assert ' 2  jobs' in m.row('jobs'), m.screen()         # its own number
 m.key('1', 'ENTER').see('New session on one in slot 1').key('first', 'ENTER').see('Add a note').key('ENTER').see('first on one?')
 assert opt('one', 'first', '@olluter_slot') == '1'
-m.key('b').chosen('first').key('m').see('Moving "first"').key('DOWN').wait('swap', lambda s: ' 2  first' in m.row('first') and ' 1  jobs' in m.row('jobs'))
+m.key('b').chosen('first').key('p').see('Moving "first"').key('DOWN').wait('swap', lambda s: ' 2  first' in m.row('first') and ' 1  jobs' in m.row('jobs'))
 m.key('ENTER').see('Moved first to slot 2'); assert opt('one', 'first', '@olluter_slot') == '2'
-m.key('m').see('Moving').key('UP').wait('slot 1', lambda s: ' 1  first' in m.row('first')).key('ESC').see('Cancelled'); assert ' 2  first' in m.row('first')
+m.key('p').see('Moving').key('UP').wait('slot 1', lambda s: ' 1  first' in m.row('first')).key('ESC').see('Cancelled'); assert ' 2  first' in m.row('first')
 htmux('one', 'set-option', '-t', '=first:', '@olluter_slot', '5'); m.wait('slot 5', lambda s: ' 5  first' in m.row('first'))
 m.key('s').see('Renumbered'); assert opt('one', 'first', '@olluter_slot') == '2'
 m.key('v').see('build').key('v').see('3 servers', '[All 4]')
-m.key('/', 'first', 'ENTER').chosen('first').key('/', 'CTRL-U', 'ENTER').key('m').see('Moving "first"').key('DOWN', 'UP').wait('order', lambda s: opt('one', 'first', '@olluter_slot') == '1')
+m.key('/', 'first', 'ENTER').chosen('first').key('/', 'CTRL-U', 'ENTER').key('p').see('Moving "first"').key('DOWN', 'UP').wait('order', lambda s: opt('one', 'first', '@olluter_slot') == '1')
 m.key('ENTER').see('Moved first'); assert opt('two', 'build', '@olluter_slot') == '1' and opt('one', 'jobs', '@olluter_slot') == '2'
 m.key('s').see('just counted').quit()
 PY

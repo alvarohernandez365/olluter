@@ -289,7 +289,7 @@ if pid==0:
     os.execv(sys.argv[1],[sys.argv[1]])
 first=expect(fd,'Not running since restart',15)
 assert 'Archived' in first, 'archived-state label missing'
-assert 'All ' in first and 'Active ' in first and 'Not active ' in first, 'state counts missing'
+assert 'All ' in first and 'Active ' in first and 'Quiet ' in first, 'state counts missing'
 assert '[All ' in first, 'active filter is not visibly highlighted without color'
 os.write(fd,b'f'); expect(fd,'No sessions match this view')
 os.write(fd,b'f'); drain(fd,.3)

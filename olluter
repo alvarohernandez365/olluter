@@ -14,7 +14,7 @@
 # then what to do with it. Inside a session press Ctrl-b then d to come back.
 # Ctrl-x leaves olluter.
 
-OLLUTER_VERSION="2.1.0"
+OLLUTER_VERSION="3.0.0"
 REFRESH_SECONDS="${OLLUTER_REFRESH:-3}"
 FIRST_SLOT="${OLLUTER_FIRST_SLOT:-1}"     # set to 0 to number sessions from 0
 [[ $FIRST_SLOT =~ ^[0-9]+$ ]] || FIRST_SLOT=1
@@ -106,24 +106,27 @@ Usage:
 Other servers in the same menu (over SSH, with your own SSH keys):
   olluter --server add NAME USER@ADDRESS [--key FILE] [--port N]
                            add a server; offers to install olluter there
+  olluter --server share   the same list on all of them, from wherever you start olluter
   olluter --server list    show the servers and whether they answer
   olluter --server update [NAME]   put this version of olluter on them
   olluter --server name NAME       what to call this computer in the menu
   olluter --server remove NAME     take a server out of the menu
+                           (--everywhere: on all servers, and it can't sign in to them)
 
 Inside olluter, press ? to see every key. The short version:
   Up/Down or a number      choose a session (its details and note show on the right)
-  Enter                    actions for the highlighted session
-  o                        open it, or bring it back when it is not running
+  Enter or o               open it, or bring it back when it is not running
+  Space                    everything you can do with it
+  m                        move it to another server, with its Claude conversation
   r / e                    rename it / edit its note
   a                        archive it: save it, then close it (asks first)
   c                        close it for good, or remove its saved record (asks first)
   g                        bring back every session that stopped with a restart
   n                        new session (asks for a name and an optional note)
-  f                        show all, active, not active or archived sessions
+  f                        show all, active, quiet or archived sessions
   v                        show all servers, or one of them (when you added any)
   /                        search names and notes (Esc clears the search)
-  m                        reorder: Up/Down moves it, Enter drops it, Esc cancels
+  Shift-Up / Shift-Down    change the order (or p, then Up/Down and Enter)
   s                        renumber slots (close the gaps left by closed sessions)
   Ctrl-x or q              leave olluter (your sessions keep running)
 
@@ -137,11 +140,12 @@ you can bring sessions back. Programs are never started again by themselves:
 each window only tells you what was running.
 
 Settings (environment variables):
-  OLLUTER_ACTIVE_MINUTES=10   quiet for this long means "Not active"
+  OLLUTER_ACTIVE_MINUTES=10   nothing printed for this long means "Quiet"
   OLLUTER_SAVE_EVERY=30       seconds between saves while the menu is open
   OLLUTER_REFRESH=3           seconds between refreshes of the list
   OLLUTER_FIRST_SLOT=1        set to 0 to count from 0
   OLLUTER_AUTOSAVE=cron       make --autosave on use cron instead of systemd
+  OLLUTER_CLAUDE=claude       how Claude Code is called on this computer
   NO_COLOR=1                  no colors
 
 Inside a session:
@@ -238,8 +242,18 @@ if (( BASH_VERSINFO[0] >= 4 )); then ESC_WAIT=0.02; else ESC_WAIT=1; fi
 #  terminal handling
 # ====================================================================
 SCREEN=0
-screen_on()  { (( SCREEN )) || printf '%s' "$ESC[?1049h$ESC[?25l"; SCREEN=1; }
-screen_off() { (( SCREEN )) && printf '%s' "$RST$ESC[?25h$ESC[?1049l"; SCREEN=0; }
+TTY_WAS=""
+screen_on() {
+  (( SCREEN )) && return
+  # keys pressed while the screen is being drawn must arrive as they are, too
+  TTY_WAS=$(stty -g 2>/dev/null) && stty -icanon -echo min 1 time 0 2>/dev/null
+  printf '%s' "$ESC[?1049h$ESC[?25l"; SCREEN=1
+}
+screen_off() {
+  (( SCREEN )) || return
+  [[ -n $TTY_WAS ]] && stty "$TTY_WAS" 2>/dev/null
+  printf '%s' "$RST$ESC[?25h$ESC[?1049l"; SCREEN=0
+}
 cursor_on()  { printf '%s' "$ESC[?25h"; }
 cursor_off() { printf '%s' "$ESC[?25l"; }
 
@@ -260,7 +274,9 @@ read_key() {
       '[A'|'OA') KEY=UP ;;    '[B'|'OB') KEY=DOWN ;;
       '[C'|'OC') KEY=RIGHT ;; '[D'|'OD') KEY=LEFT ;;
       '') KEY=ESC ;;
-      *) IFS= read -rsn4 -t "$ESC_WAIT" rest; KEY=OTHER ;;
+      *)
+        KEY=$rest; IFS= read -rsn4 -t "$ESC_WAIT" rest
+        case "$KEY$rest" in '[1;2A') KEY=SHIFT_UP ;; '[1;2B') KEY=SHIFT_DOWN ;; *) KEY=OTHER ;; esac ;;
     esac
   fi
   case "$KEY" in
@@ -289,6 +305,7 @@ S_SID=()       # tmux's own id ($3) of a running session
 S_REC=()       # record id (may be empty for a brand-new session)
 S_LAST=(); S_KEY=()
 S_SRV=()       # server number: 0 = this computer
+S_CMD=()       # program in front (running sessions only)
 S_REAL=()      # the slot on its own server (SLOT_OF is the number on screen)
 SLOT_OF=()     # session index -> slot number
 ALL_AT=()      # slot number   -> session index, every row (sparse)
@@ -360,7 +377,7 @@ session_activity() {  # session_activity name -> newest activity (epoch or 0)
 state_label() {  # state_label state -> REPLY, in full
   case $1 in
     active) REPLY="Active" ;;
-    notactive) REPLY="Not active" ;;
+    notactive) REPLY="Quiet" ;;
     archived) REPLY="Archived" ;;
     offline) REPLY="Its server can't be reached" ;;
     copy) REPLY="Saved copy" ;;
@@ -413,6 +430,7 @@ load_records() {  # load_records " id id " ; ids of running sessions, which need
 add_row() {  # name created windows attached note state live sid record-id last key [server]
   SESSIONS+=("$1"); S_CREATED+=("$2"); S_WINS+=("$3"); S_ATT+=("$4"); S_NOTE+=("$5")
   S_STATE+=("$6"); S_LIVE+=("$7"); S_SID+=("$8"); S_REC+=("$9"); S_LAST+=("${10}"); S_KEY+=("${11}"); S_SRV+=("${12:-0}")
+  S_CMD+=("${13:-}")
 }
 
 LIVE_SOCK=""
@@ -420,7 +438,7 @@ load_sessions() {  # every row of the current view: this computer, another serve
   local old_key=${S_KEY[$SELECTED]:-} old_name=${SESSIONS[$SELECTED]:-} old_srv=${S_SRV[$SELECTED]:-0}
   local i slot n
   SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=(); S_NOTE=(); S_STATE=(); S_LIVE=()
-  S_SID=(); S_REC=(); S_LAST=(); S_KEY=(); S_SRV=(); S_REAL=(); SLOT_OF=(); ALL_AT=()
+  S_SID=(); S_REC=(); S_LAST=(); S_KEY=(); S_SRV=(); S_CMD=(); S_REAL=(); SLOT_OF=(); ALL_AT=()
   now
   (( VIEW <= 0 )) && load_local_rows
   if (( VIEW > 0 )); then
@@ -430,9 +448,11 @@ load_sessions() {  # every row of the current view: this computer, another serve
     # server. Each session keeps its own slot on its own server (S_REAL).
     local order=()
     for slot in "${!ALL_AT[@]}"; do order+=("${ALL_AT[$slot]}"); done
-    ALL_AT=(); SLOT_OF=(); n=$FIRST_SLOT
-    for i in ${order[@]+"${order[@]}"}; do ALL_AT[$n]=$i; SLOT_OF[$i]=$n; n=$(( n + 1 )); done
-    for (( i = 1; i < SERVER_COUNT; i++ )); do load_server_rows "$i"; done
+    ALL_AT=(); SLOT_OF=(); ROW_N=$FIRST_SLOT
+    for n in "${SV_ORDER[@]}"; do
+      if (( n > 0 )); then load_server_rows "$n"; continue; fi
+      for i in ${order[@]+"${order[@]}"}; do ALL_AT[$ROW_N]=$i; SLOT_OF[$i]=$ROW_N; ROW_N=$(( ROW_N + 1 )); done
+    done
   fi
   MAXSLOT=$(( FIRST_SLOT - 1 ))
   for slot in "${!ALL_AT[@]}"; do (( slot > MAXSLOT )) && MAXSLOT=$slot; done
@@ -457,7 +477,7 @@ load_sessions() {  # every row of the current view: this computer, another serve
 }
 
 load_local_rows() {  # the sessions and records of this computer
-  local line kind rest sid created wins att slot lid name n i state cutoff running=" "
+  local line kind rest sid created wins att slot lid cmd name n i state cutoff running=" "
   local raw=() pending=() notes=() acts=()
   cutoff=$(( NOW - 10#$ACTIVE_MINUTES * 60 ))
 
@@ -473,16 +493,16 @@ load_local_rows() {  # the sessions and records of this computer
          [[ $rest =~ ^[0-9]+$ ]] && (( rest > ${acts[$n]:-0} )) && acts[$n]=$rest ;;
       4) created=${rest%%|*}; rest=${rest#*|}; sid=${rest%%|*}; rest=${rest#*|}
          wins=${rest%%|*}; rest=${rest#*|}; att=${rest%%|*}; rest=${rest#*|}
-         slot=${rest%%|*}; rest=${rest#*|}; lid=${rest%%|*}; name=${rest#*|}
+         slot=${rest%%|*}; rest=${rest#*|}; lid=${rest%%|*}; rest=${rest#*|}; cmd=${rest%%|*}; name=${rest#*|}
          [[ -n $name ]] || continue
          n=${sid#\$}; state=notactive
          [[ $att != 0 ]] || (( ${acts[$n]:-0} > cutoff )) && state=active
-         add_row "$name" "$created" "$wins" "$att" "${notes[$n]:-}" "$state" 1 "$sid" "$lid" "${acts[$n]:-0}" "${lid:-name:$name}"
+         add_row "$name" "$created" "$wins" "$att" "${notes[$n]:-}" "$state" 1 "$sid" "$lid" "${acts[$n]:-0}" "${lid:-name:$name}" 0 "$cmd"
          raw+=("$slot"); [[ -n $lid ]] && running+="$lid " ;;
     esac
   done < <(tmux list-sessions -F '2|#{session_id}|#{@olluter_note}' \; \
              list-windows -a -F '3|#{session_id}|#{window_activity}' \; \
-             list-sessions -F '4|#{session_created}|#{session_id}|#{session_windows}|#{session_attached}|#{@olluter_slot}|#{@olluter_id}|#{session_name}' \; \
+             list-sessions -F '4|#{session_created}|#{session_id}|#{session_windows}|#{session_attached}|#{@olluter_slot}|#{@olluter_id}|#{pane_current_command}|#{session_name}' \; \
              display-message -p '1|#{pid}|#{socket_path}' 2>/dev/null | LC_ALL=C sort -t'|' -k1,1n -k2,2n)
   if [[ "$pid" != "$SRV_PID" || "$sock" != "$LIVE_SOCK" || -z $SRV_START ]]; then
     LIVE_SOCK=$sock; SRV_PID=$pid; SRV_START=""
@@ -862,22 +882,30 @@ SV_NAME=("$HOST"); SV_DEST=(""); SV_PORT=(""); SV_KEY=("")
 SV_UP=(1)              # 1 = answers, 0 = does not, 2 = not asked yet
 SV_ERR=(""); SV_SEEN=(0); SV_IDENT=(""); SV_ROWS=(""); SV_OFF=(0); SV_OLD=("")
 SV_POLL=(""); SV_NEXT=(0); SV_SYNC=(""); SV_SYNC_NEXT=(0); SV_SAVED=("")
+SV_ORDER=(0)           # the order on screen, which is the order in the file
+MY_ADDR=""; MY_PORT="" # how the other servers reach this computer
 RUN_DIR=""; RUN_N=0; SSH_SHARE=0
 
 servers_load() {  # the servers file: name <tab> user@address <tab> port <tab> key file
-  local name dest port key
-  SERVER_COUNT=1
+  # this computer has a line as well: name <tab> this <tab> user@address <tab> port
+  local name dest port key mine=0
+  SERVER_COUNT=1; SV_ORDER=(0)
   [[ -r $SERVERS_FILE ]] || return 0
   while IFS='|' read -r name dest port key; do
     [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
-    if [[ $dest == this ]]; then SV_NAME[0]=$name; continue; fi
+    if [[ $dest == this ]]; then
+      (( mine )) && continue
+      mine=1; SV_NAME[0]=$name; MY_ADDR=$port; MY_PORT=$key; SV_ORDER+=(0); continue
+    fi
     [[ $dest =~ ^[A-Za-z0-9_] ]] || continue
     SV_NAME[$SERVER_COUNT]=$name; SV_DEST[$SERVER_COUNT]=$dest; SV_PORT[$SERVER_COUNT]=$port; SV_KEY[$SERVER_COUNT]=$key
     SV_UP[$SERVER_COUNT]=2; SV_ERR[$SERVER_COUNT]=""; SV_SEEN[$SERVER_COUNT]=0; SV_IDENT[$SERVER_COUNT]=""
     SV_ROWS[$SERVER_COUNT]=""; SV_OFF[$SERVER_COUNT]=0; SV_OLD[$SERVER_COUNT]=""; SV_POLL[$SERVER_COUNT]=""
     SV_NEXT[$SERVER_COUNT]=0; SV_SYNC[$SERVER_COUNT]=""; SV_SYNC_NEXT[$SERVER_COUNT]=5; SV_SAVED[$SERVER_COUNT]=""
-    SERVER_COUNT=$(( SERVER_COUNT + 1 ))
+    SV_ORDER+=("$SERVER_COUNT"); SERVER_COUNT=$(( SERVER_COUNT + 1 ))
   done < <(tr '\t' '|' <"$SERVERS_FILE" 2>/dev/null; echo)
+  (( mine )) && SV_ORDER=("${SV_ORDER[@]:1}")      # it has a place of its own in the list
+  return 0
 }
 
 server_down() { [[ ${SV_UP[$1]:-1} == 0 ]]; }
@@ -920,15 +948,19 @@ ssh_args() {  # ssh_args number -> SSH_ARGS ; the caller adds the command
   else SSH_ARGS+=(-o ControlPath=none); fi
 }
 
+run_there() {  # run_there number command ; ssh, or for this computer olluter itself
+  if (( $1 == 0 )); then exec bash "$OLLUTER_SELF" --agent; fi
+  exec ssh -T -o BatchMode=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "${SSH_ARGS[@]}" -- "${SV_DEST[$1]}" "$2"
+}
+
 remote_run() {  # remote_run number base seconds command ; stdin goes along
   # base.out and base.err get the answer, and base.rc last of all the exit code
   local i=$1 base=$2 limit=$3 SSH_ARGS
   ssh_args "$i"
   (
     trap - EXIT INT TERM WINCH
-    ssh -T -o BatchMode=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "${SSH_ARGS[@]}" \
-      -- "${SV_DEST[$i]}" "$4" <&3 >"$base.out" 2>"$base.err" 3<&- &
-    p=$!
+    run_there "$i" "$4" <&3 >"$base.out" 2>"$base.err" 3<&- &
+    p=$!; echo "$p" >"$base.pid"
     ( s=""; trap 'kill $s; exit' TERM; sleep "$limit" & s=$!; wait $s; kill $p ) </dev/null >/dev/null 2>&1 3<&- &
     w=$!
     wait $p; rc=$?
@@ -936,6 +968,14 @@ remote_run() {  # remote_run number base seconds command ; stdin goes along
     echo "$rc" >"$base.tmp" && mv -f "$base.tmp" "$base.rc"
   ) 3<&0 </dev/null >/dev/null 2>&1
 }
+
+find_self() {  # OLLUTER_SELF = the full path of this script
+  OLLUTER_SELF=$0
+  [[ $OLLUTER_SELF == */* ]] || OLLUTER_SELF=$(type -P -- "$OLLUTER_SELF")
+  OLLUTER_SELF="$(cd "$(dirname -- "$OLLUTER_SELF")" 2>/dev/null && pwd)/${OLLUTER_SELF##*/}"
+  [[ -f $OLLUTER_SELF ]]
+}
+find_self
 
 request() {  # request verb key text note slot -> REQ
   REQ=$(printf 'do=%s\nfirst_slot=%s\nactive=%s\n' "$1" "$FIRST_SLOT" "$ACTIVE_MINUTES"
@@ -1030,8 +1070,8 @@ scan_copies() {  # scan_copies number -> SV_OLD ; copies from before the server 
 }
 
 load_server_rows() {  # load_server_rows number ; adds its rows, from the last answer
-  local s=$1 live state created last wins att slot key name note i n off=${SV_OFF[$1]}
-  while IFS=$US read -r live state created last wins att slot key name note; do
+  local s=$1 live state created last wins att slot key name note cmd i n off=${SV_OFF[$1]}
+  while IFS=$US read -r live state created last wins att slot key name note cmd; do
     [[ -n $name && $key =~ ^([A-Za-z0-9]+/)?[A-Za-z0-9._-]+$ ]] || continue
     [[ $live == 1 ]] || live=0
     case $state in active|notactive|archived|lost|copy) ;; *) state=lost ;; esac
@@ -1046,12 +1086,12 @@ load_server_rows() {  # load_server_rows number ; adds its rows, from the last a
       live=0; att=0
       case $state in archived|copy) ;; *) state=offline ;; esac
     fi
-    name=${name//[[:cntrl:]]/ }; note=${note//[[:cntrl:]]/ }
+    name=${name//[[:cntrl:]]/ }; note=${note//[[:cntrl:]]/ }; cmd=${cmd//[[:cntrl:]]/ }
     i=${#SESSIONS[@]}
-    add_row "$name" "$created" "$(( 10#$wins ))" "$(( 10#$att ))" "$note" "$state" "$live" "" "$key" "$last" "${SV_NAME[$s]}:$key" "$s"
+    add_row "$name" "$created" "$(( 10#$wins ))" "$(( 10#$att ))" "$note" "$state" "$live" "" "$key" "$last" "${SV_NAME[$s]}:$key" "$s" "$cmd"
     if [[ $slot =~ ^[0-9]{1,4}$ ]]; then slot=$(( 10#$slot )); else slot=$FIRST_SLOT; fi
     if (( VIEW < 0 )); then
-      n=$(( FIRST_SLOT + i ))
+      n=$ROW_N; ROW_N=$(( ROW_N + 1 ))
     else
       n=$slot; (( n < FIRST_SLOT )) && n=$FIRST_SLOT
       while [[ -n ${ALL_AT[$n]:-} ]]; do n=$(( n + 1 )); done
@@ -1190,17 +1230,64 @@ is_shell() {  # is_shell "command line" -> 0 for a plain, idle shell
 
 PROCS=""
 read_procs() {  # every process with its terminal, once per save (works on Linux and Mac)
-  PROCS=$(ps -ax -o tty=,stat=,args= 2>/dev/null | LC_ALL=C awk '$1 != "?" && $1 != "??" && $2 ~ /[+]/')
+  PROCS=$(ps -ax -o tty=,stat=,pid=,args= 2>/dev/null | LC_ALL=C awk '$1 != "?" && $1 != "??" && $2 ~ /[+]/')
 }
 
 pane_command() {  # pane_command /dev/tty -> the full command in front there (empty = just a shell)
-  local tty=${1#/dev/} t st args
-  while read -r t st args; do
+  local tty=${1#/dev/} t st pid args
+  while read -r t st pid args; do
     [[ $t == "$tty" && -n $args ]] || continue
     is_shell "$args" && continue
     printf '%s' "${args:0:400}" | clean_text | tr '\t\n' '  '
     return
   done <<<"$PROCS"
+}
+
+# Claude Code notes for each of its running programs which conversation is open.
+# olluter keeps that in the record, so the conversation can be continued later,
+# also on another server.
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+CLAUDE_CMD=${OLLUTER_CLAUDE:-claude}; [[ $CLAUDE_CMD =~ ^[A-Za-z0-9_./-]+$ ]] || CLAUDE_CMD=claude
+claude_read() {  # claude_read process-id -> C_ID C_STATUS ; 1 when it is not a conversation
+  local text
+  C_ID=""; C_STATUS=""
+  [[ -r $CLAUDE_DIR/sessions/$1.json ]] && text=$(head -c 20000 "$CLAUDE_DIR/sessions/$1.json" 2>/dev/null) || return 1
+  [[ $text =~ \"sessionId\":\ *\"([A-Za-z0-9-]+)\" ]] && C_ID=${BASH_REMATCH[1]}
+  [[ $text =~ \"status\":\ *\"([A-Za-z_-]+)\" ]] && C_STATUS=${BASH_REMATCH[1]}
+  [[ -n $C_ID ]]
+}
+pane_claude() {  # pane_claude /dev/tty -> C_ID C_STATUS ; 1 when Claude is not in front there
+  local tty=${1#/dev/} t st pid args found=1
+  C_ID=""; C_STATUS=""
+  while read -r t st pid args; do
+    [[ $t == "$tty" ]] || continue
+    case $args in claude|'claude '*|*/claude|*/claude\ *) ;; *) continue ;; esac
+    found=0
+    claude_read "$pid" && return 0
+    # an older Claude: the conversation it was started with
+    [[ $args =~ (--resume|-r)[\ =]([0-9a-f]{8}-[0-9a-f-]{27}) ]] && C_ID=${BASH_REMATCH[2]}
+  done <<<"$PROCS"
+  return $found
+}
+claude_open() {  # claude_open conversation ; 0 when a running Claude here has it open
+  local f pid
+  for f in "$CLAUDE_DIR"/sessions/*.json; do
+    pid=${f##*/}; pid=${pid%.json}
+    [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && claude_read "$pid" && [[ $C_ID == "$1" ]] && return 0
+  done
+  return 1
+}
+claude_saved() {  # claude_saved conversation ; 0 when it is on this computer
+  local f
+  for f in "$CLAUDE_DIR"/projects/*/"$1.jsonl"; do [[ -s $f ]] && return 0; done
+  return 1
+}
+
+map_folder() {  # map_folder folder home-it-was-saved-in -> REPLY ; the same folder on this computer
+  local d=$1 h=$2
+  if [[ -n $h && ( $d == "$h" || $d == "$h"/* ) && -d $HOME${d#"$h"} ]]; then REPLY=$HOME${d#"$h"}
+  else REPLY=$d; fi
+  [[ -n $REPLY && -d $REPLY ]]
 }
 
 session_body() {  # session_body name id -> the whole record body on stdout
@@ -1212,6 +1299,8 @@ session_body() {  # session_body name id -> the whole record body on stdout
   rec_line note "$(get_opt "$name" @olluter_note)"
   rec_line slot "$(get_opt "$name" @olluter_slot)"
   rec_line created "$T_CREATED"
+  rec_line home "$HOME"
+  rec_line origin "$(get_opt "$name" @olluter_origin)"
   rec_line last_active "$T_ACTIVE"
   rec_line status "running"
   rec_line server_pid "$SRV_PID"
@@ -1224,6 +1313,7 @@ session_body() {  # session_body name id -> the whole record body on stdout
       pcmd=$(tmux display-message -p -t "=$name:$widx.$pidx" '#{pane_current_command}' 2>/dev/null)
       ppath=$(tmux display-message -p -t "=$name:$widx.$pidx" '#{pane_current_path}' 2>/dev/null)
       rec_line pane "$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$widx" "$pidx" "$pact" "$ppath" "$pcmd" "$(pane_command "$ptty")")"
+      pane_claude "$ptty" && [[ -n $C_ID ]] && rec_line claude "$widx.$pidx"$'\t'"$C_ID"
       printf 'screen=%s\\t' "$widx.$pidx"
       tmux capture-pane -p -S -2000 -t "=$name:$widx.$pidx" 2>/dev/null | clean_text | rec_escape_stream
     done < <(tmux list-panes -t "=$name:$widx" -F '#{pane_index}|#{pane_active}|#{pane_tty}' 2>/dev/null)
@@ -1388,6 +1478,12 @@ rec_screen_for() {  # rec_screen_for body win_index pane_index -> screen text (m
   rec_unescape "$line"
 }
 
+RESUME_CLAUDE=0     # 1 = open the Claude conversations again (only when a session is moved)
+rec_claude() {  # rec_claude body window.pane -> REPLY = the conversation that was open there, or nothing
+  REPLY=$(printf '%s\n' "$1" | sed -n "s/^claude=$2\\\\t//p" | head -n 1)
+  [[ $REPLY =~ ^[A-Za-z0-9-]{8,64}$ ]] || REPLY=""
+}
+
 free_slot() {  # free_slot wanted -> a free slot number on stdout
   local want=${1:-} slot used
   used=$(tmux list-sessions -F '#{@olluter_slot}' 2>/dev/null)
@@ -1414,13 +1510,14 @@ restore_record() {  # restore_record id [force] -> 0 restored, 1 skipped, 2 fail
   local nwin i j first dir ids sid wid pid tf text was REPLY
   local W_IDX=() W_NAME=() W_ACT=() W_LAYOUT=() W_REAL=()        # W_REAL: @ids
   local P_WIN=() P_IDX=() P_ACT=() P_DIR=() P_CMD=() P_REAL=()   # P_REAL: %ids
-  local P_TEXT=() PSTART=() FIELDS=() RDIRS=() js=()
-  local nfail=0
+  local P_TALK=() P_TEXT=() PSTART=() FIELDS=() RDIRS=() js=()
+  local nfail=0 home talk
 
   body=$(rec_read "$id" 2>/dev/null) || { echo "Skipped a record: it is damaged and unreadable."; return 2; }
   name=$(rec_body_field "$body" name)
   note=$(rec_body_field "$body" note)
   slot=$(rec_body_field "$body" slot)
+  home=$(rec_body_field "$body" home)
   created=$(rec_body_field "$body" created)
   [[ -n $name ]] || { echo "Skipped record $id: it has no session name."; return 2; }
   saved_status=$(rec_body_field "$body" status)
@@ -1466,7 +1563,8 @@ restore_record() {  # restore_record id [force] -> 0 restored, 1 skipped, 2 fail
 
   # folder fallbacks, remembered so each missing folder is reported once
   for i in "${!P_DIR[@]}"; do
-    if [[ -z ${P_DIR[$i]} || ! -d ${P_DIR[$i]} ]]; then
+    if map_folder "${P_DIR[$i]}" "$home"; then P_DIR[$i]=$REPLY
+    else
       [[ -n ${P_DIR[$i]} ]] && RDIRS+=("${P_DIR[$i]}")
       P_DIR[$i]=$HOME
     fi
@@ -1480,11 +1578,15 @@ restore_record() {  # restore_record id [force] -> 0 restored, 1 skipped, 2 fail
     # a plain idle shell is not a command worth reporting
     was=${P_CMD[$j]}
     is_shell "$was" && was=""
+    rec_claude "$body" "${P_WIN[$j]}.${P_IDX[$j]}"; talk=$REPLY
+    P_TALK[$j]=$talk
+    (( RESUME_CLAUDE )) && [[ -n $talk ]] && was=""
     [[ -n $text || -n $was ]] || continue
     tf=$(mktemp "$OLLUTER_TEXT_DIR/text.XXXXXX" 2>/dev/null) || continue   # mode 600
     {
       [[ -n $text ]] && printf '%s\n' "$text"
       [[ -n $was ]] && printf 'Was running: %s (not started again)\n' "$was"
+      [[ -n $was && -n $talk ]] && printf 'To go on with that conversation: claude --resume %s\n' "$talk"
     } >"$tf" 2>/dev/null
     P_TEXT[$j]=$tf
   done
@@ -1539,10 +1641,21 @@ restore_record() {  # restore_record id [force] -> 0 restored, 1 skipped, 2 fail
     for (( i = 0; i < nwin; i++ )); do
       [[ ${W_ACT[$i]} == 1 ]] && { tmux select-window -t "${W_REAL[$i]}" >/dev/null 2>&1; break; }
     done
+    if (( RESUME_CLAUDE )); then ids=""      # typed into the shell, so its history and ending are the usual ones
+      for j in "${!P_TALK[@]}"; do
+        [[ -n ${P_TALK[$j]} && -n ${P_REAL[$j]:-} ]] || continue
+        text=$CLAUDE_CMD; claude_saved "${P_TALK[$j]}" && text="$CLAUDE_CMD --resume ${P_TALK[$j]}"
+        tmux send-keys -t "${P_REAL[$j]}" "$text" Enter 2>/dev/null
+        ids+=" ${P_REAL[$j]}"
+      done
+      tmux set-option -q -t "$sid:" @olluter_resumed "$ids" 2>/dev/null     # for claude_started
+    fi
     # olluter's own marks: note, slot, and when the original was created
     if [[ -n $note ]]; then
       tmux_arg "$note"; tmux set-option -q -t "$sid:" @olluter_note "$REPLY" 2>/dev/null
     fi
+    line=$(rec_body_field "$body" origin)
+    [[ $line =~ ^[A-Za-z0-9._-]+$ ]] && tmux set-option -q -t "$sid:" @olluter_origin "$line" 2>/dev/null
     slot=$(free_slot "$slot")
     tmux set-option -q -t "$sid:" @olluter_slot "$slot" 2>/dev/null
     if [[ $created =~ ^[0-9]+$ ]] && (( 10#$created > 0 )); then
@@ -1605,12 +1718,7 @@ fi
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 CRON_MARK="# olluter autosave"
 
-autosave_self() {  # REPLY = the full path of this script
-  REPLY=$0
-  [[ $REPLY == */* ]] || REPLY=$(type -P -- "$REPLY")
-  REPLY="$(cd "$(dirname -- "$REPLY")" 2>/dev/null && pwd)/${REPLY##*/}"
-  [[ -f $REPLY ]]
-}
+autosave_self() { REPLY=$OLLUTER_SELF; [[ -f $REPLY ]]; }  # REPLY = the full path of this script
 
 autosave_vars() {  # AS_VARS = the settings a timer would otherwise not know
   local bindir; bindir=$(dirname -- "$(type -P tmux 2>/dev/null || echo /usr/bin/tmux)")
@@ -1749,19 +1857,19 @@ servers_save() {
   local i d=${SERVERS_FILE%/*} t
   ( umask 077; mkdir -p "$d" ) && t=$(mktemp "$d/.servers.XXXXXX") || { echo "olluter: can't write in $d" >&2; return 1; }
   {
-    [[ ${SV_NAME[0]} == "$HOST" ]] || printf '%s\tthis\n' "${SV_NAME[0]}"
-    for (( i = 1; i < SERVER_COUNT; i++ )); do
+    for i in "${SV_ORDER[@]}"; do
+      if (( i == 0 )); then printf '%s\tthis\t%s\t%s\n' "${SV_NAME[0]}" "$MY_ADDR" "$MY_PORT"; continue; fi
       [[ -n ${SV_NAME[$i]} ]] && printf '%s\t%s\t%s\t%s\n' "${SV_NAME[$i]}" "${SV_DEST[$i]}" "${SV_PORT[$i]}" "${SV_KEY[$i]}"
     done
     true
   } >"$t" && mv -f "$t" "$SERVERS_FILE"
 }
 
-server_ask() {  # server_ask number [verb] ; one question from the command line -> A_ values
+server_ask() {  # server_ask number [verb] [seconds] ; one question from the command line -> A_ values
   local REPLY REQ base rc
   run_dir || return 1
   run_name; base=$REPLY; request "${2:-list}"
-  remote_run "$1" "$base" 20 "$AGENT_SH" <<<"$REQ"
+  remote_run "$1" "$base" "${3:-20}" "$AGENT_SH" <<<"$REQ"
   read_answer "$base"; rc=$?
   A_DETAIL=$(tail -n 3 "$base.err" 2>/dev/null | clean_text)
   rm -f "$base".*
@@ -1842,7 +1950,7 @@ server_add() {
       echo "Or say which key to use with:  --key FILE" >&2; return 1 ;;
     *) echo "olluter: could not connect: $A_ERR." >&2; [[ -n $A_DETAIL ]] && echo "$A_DETAIL" >&2; return 1 ;;
   esac
-  SERVER_COUNT=$(( i + 1 ))
+  SERVER_COUNT=$(( i + 1 )); SV_ORDER+=("$i")
   servers_save || return 1
   if ! server_ask "$i"; then echo "olluter: $name was added, but: $A_ERR." >&2; return 1; fi
   echo "Added $name. Type olluter to see its sessions next to yours."
@@ -1862,14 +1970,204 @@ server_list() {
   (( SERVER_COUNT > 1 )) || echo "Add another one with:  olluter --server add NAME USER@ADDRESS"
 }
 
+# ---- the same list on every server, and every server allowed into the others ----
+#
+# Each server gets a key pair of its own (~/.ssh/olluter_ed25519). Private keys
+# never leave their server; what travels are public keys, the servers' own
+# identities (known_hosts) and the list. Lines that are there already stay.
+SHARE_KEY="$HOME/.ssh/olluter_ed25519"
+KEY_RE='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+) [A-Za-z0-9+/=]+$'
+ADDR_RE='^[A-Za-z0-9_][A-Za-z0-9_.@:%-]*$'
+
+share_card() {  # what the other servers need to know about this one, as "what|value" lines
+  local f line a b
+  ( umask 077; mkdir -p "$HOME/.ssh" ) 2>/dev/null
+  [[ -s $SHARE_KEY ]] || ssh-keygen -q -t ed25519 -N '' -C "olluter:$HOST" -f "$SHARE_KEY" </dev/null >/dev/null 2>&1
+  read -r a b _ < <(ssh-keygen -y -P '' -f "$SHARE_KEY" 2>/dev/null)
+  [[ "$a $b" =~ $KEY_RE ]] || return 1
+  echo "pub|$a $b"
+  for f in /etc/ssh/ssh_host_*_key.pub; do
+    [[ -r $f ]] && read -r a b _ <"$f" && [[ "$a $b" =~ $KEY_RE ]] && echo "host|$a $b"
+  done
+  line=${SSH_CONNECTION:-}; line=${line%% *}
+  [[ -n $line ]] && echo "caller|$line"
+  echo "user|$(id -un)"
+}
+
+share_trust() {  # share_trust file name keep ; file has "P name address port key" and "H known-hosts-line" lines (tabs)
+  # keep=1: servers that are in the list already keep their own way to sign in
+  local file=$1 me=$2 keep=$3 kind name dest port key i j n=0 names=" " dests=" " text auth="$HOME/.ssh/authorized_keys" known="$HOME/.ssh/known_hosts" t
+  local N=() D=() P=() K=() O_NAME O_DEST O_PORT O_KEY
+  ( umask 077; mkdir -p "$HOME/.ssh"; touch "$auth" "$known" ) 2>/dev/null
+  [[ -w $auth && -w $known ]] || { flash_bad "Its .ssh folder can't be written."; return 1; }
+  while IFS='|' read -r kind name dest port key; do
+    [[ $kind == P && $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $dest =~ $ADDR_RE && $port =~ ^[0-9]{0,5}$ ]] || continue
+    [[ -z $key || $key =~ $KEY_RE ]] || continue
+    N+=("$name"); D+=("$dest"); P+=("$port"); K+=("$key"); names+="$name "; dests+="$dest "
+  done < <(tr '\t' '|' <"$file")
+  [[ $names == *" $me "* ]] || { flash_bad "The list that arrived is not complete."; return 1; }
+
+  # who may sign in here. "restrict,pty": a terminal and commands, no tunnels.
+  [[ -s $auth && -n $(tail -c 1 "$auth") ]] && echo >>"$auth"
+  for i in "${!N[@]}"; do
+    [[ ${N[$i]} != "$me" && -n ${K[$i]} ]] || continue
+    grep -qF -- "${K[$i]#* }" "$auth" && continue
+    share_untrust "${N[$i]}"                 # an earlier key of the same server
+    printf 'restrict,pty %s olluter:%s\n' "${K[$i]}" "${N[$i]}" >>"$auth"
+  done
+  [[ -s $known && -n $(tail -c 1 "$known") ]] && echo >>"$known"
+  while IFS= read -r text; do
+    [[ $text =~ ^[]A-Za-z0-9_.:%[-]+\ (ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)\ [A-Za-z0-9+/=]+$ ]] || continue
+    name=${text%% *}
+    ssh-keygen -F "$name" -f "$known" 2>/dev/null | grep -qF -- "${text##* }" || printf '%s\n' "$text" >>"$known"
+  done < <(sed -n $'s/^H\t//p' "$file")
+
+  # the list itself; servers that only this computer knows stay, at the end
+  servers_load
+  O_NAME=("${SV_NAME[@]}"); O_DEST=("${SV_DEST[@]}"); O_PORT=("${SV_PORT[@]}"); O_KEY=("${SV_KEY[@]}")
+  SV_ORDER=(); n=1
+  for i in "${!N[@]}"; do
+    if [[ ${N[$i]} == "$me" ]]; then SV_NAME[0]=$me; MY_ADDR=${D[$i]}; MY_PORT=${P[$i]}; SV_ORDER+=(0); continue; fi
+    key=$SHARE_KEY
+    if (( keep )); then
+      for j in "${!O_DEST[@]}"; do [[ ${O_DEST[$j]} == "${D[$i]}" ]] && key=${O_KEY[$j]}; done
+    fi
+    SV_NAME[$n]=${N[$i]}; SV_DEST[$n]=${D[$i]}; SV_PORT[$n]=${P[$i]}; SV_KEY[$n]=$key; SV_ORDER+=("$n"); n=$(( n + 1 ))
+  done
+  for j in "${!O_NAME[@]}"; do
+    (( j > 0 )) && [[ $names != *" ${O_NAME[$j]} "* && $dests != *" ${O_DEST[$j]} "* ]] || continue
+    SV_NAME[$n]=${O_NAME[$j]}; SV_DEST[$n]=${O_DEST[$j]}; SV_PORT[$n]=${O_PORT[$j]}; SV_KEY[$n]=${O_KEY[$j]}; SV_ORDER+=("$n"); n=$(( n + 1 ))
+  done
+  SERVER_COUNT=$n
+  servers_save || { flash_bad "Its list of servers can't be written."; return 1; }
+  share_command
+  flash_ok "$me knows all of them now."
+}
+
+share_untrust() {  # share_untrust name ; only the line olluter wrote for that server goes
+  local auth="$HOME/.ssh/authorized_keys" text
+  [[ -f $auth ]] && grep -q -- " olluter:$1\$" "$auth" || return 0
+  text=$(awk -v m="olluter:$1" '!($1 == "restrict,pty" && $NF == m)' "$auth") || return 1
+  if [[ -n $text ]]; then printf '%s\n' "$text" >"$auth"; else : >"$auth"; fi
+}
+
+share_command() {  # typing "olluter" must work here, also where home folders allow no programs (TrueNAS)
+  local rc=.bashrc quiet=() self="$HOME/.local/bin/olluter"
+  [[ -r $self ]] || return 0
+  type -P setsid >/dev/null 2>&1 && quiet=(setsid)
+  ${quiet[@]+"${quiet[@]}"} "${SHELL:-bash}" -lic 'olluter --version' </dev/null 2>/dev/null | grep -q '^olluter [0-9]' && return 0
+  [[ ${SHELL:-} == */zsh ]] && rc=.zshrc
+  grep -q '^alias olluter=' "$HOME/$rc" 2>/dev/null && return 0
+  printf '\n%s\n' "alias olluter='bash \"\$HOME/.local/bin/olluter\"'  # added by olluter installer" >>"$HOME/$rc"
+}
+
+older() {  # older a b ; 0 when version a comes before b
+  local a b i
+  IFS=. read -ra a <<<"$1"; IFS=. read -ra b <<<"$2"
+  for i in 0 1 2; do
+    (( 10#${a[$i]:-0} < 10#${b[$i]:-0} )) && return 0
+    (( 10#${a[$i]:-0} > 10#${b[$i]:-0} )) && return 1
+  done
+  return 1
+}
+
+known_line() {  # known_line user@address port "type key" ; as it goes into known_hosts
+  local h=${1##*@}
+  [[ -n $2 && $2 != 22 ]] && h="[$h]:$2"
+  printf 'H\t%s %s\n' "$h" "$3"
+}
+
+servers_share() {
+  local i j line caller="" user file REQ REPLY base rc=0 PUB=() UPD=() hosts="" bad=0
+  while (( $# )); do
+    case $1 in -y|--yes) ASSUME_YES=1 ;; *) [[ $1 =~ $ADDR_RE ]] || { echo "olluter: \"$1\" is not an address like you@server." >&2; return 2; }; MY_ADDR=$1 ;; esac
+    shift
+  done
+  (( SERVER_COUNT > 1 )) || { echo "There is no other server yet. Add one with: olluter --server add NAME USER@ADDRESS"; return 1; }
+  if (( ! ASSUME_YES )); then
+    echo "This gives all your servers the same list, and lets each of them sign in to the others:"
+    for i in "${SV_ORDER[@]}"; do echo "  ${SV_NAME[$i]}   ${SV_DEST[$i]:-(this computer)}"; done
+    echo "Whoever gets into your account on one of them can then reach it on the others too."
+    yes_no "Go on?" || { echo "Nothing was changed."; return 1; }
+  fi
+  run_dir || return 1
+  for i in "${SV_ORDER[@]}"; do
+    if (( i > 0 )); then
+      if server_ask "$i" && older "$OLLUTER_VERSION" "$A_VERSION"; then
+        echo "olluter: ${SV_NAME[$i]} has a newer olluter ($A_VERSION). Update this computer first." >&2; return 1
+      fi
+      if [[ $A_ERR == *"too old" || $A_ERR == *"not installed there" ]] || { [[ -z $A_ERR ]] && older "$A_VERSION" "$OLLUTER_VERSION"; }; then
+        server_install "$i" || { rc=1; continue; }
+      fi
+    fi
+    if ! server_ask "$i" card; then echo "${SV_NAME[$i]}: $A_ERR. It is left out for now; run this again when it answers."; rc=1; continue; fi
+    UPD[$i]=1
+    for line in ${A_LINES[@]+"${A_LINES[@]}"}; do
+      case $line in
+        'pub|'*) PUB[$i]=${line#pub|} ;;
+        'host|'*) if (( i > 0 )); then hosts+=$(known_line "${SV_DEST[$i]}" "${SV_PORT[$i]}" "${line#host|}")$'\n'; else hosts+="this ${line#host|}"$'\n'; fi ;;
+        'caller|'*) (( i > 0 )) && [[ -z $caller ]] && caller=${line#caller|} ;;
+        'user|'*) (( i == 0 )) && user=${line#user|} ;;
+      esac
+    done
+    [[ -n ${PUB[$i]:-} ]] || { echo "${SV_NAME[$i]}: it could not make a key."; rc=1; }
+  done
+  [[ -n $MY_ADDR || -z $caller ]] || MY_ADDR="${user:-$(id -un)}@$caller"
+  [[ $MY_ADDR =~ $ADDR_RE ]] || { echo "olluter: how do the others reach this computer? Use: olluter --server share you@this-address" >&2; return 1; }
+  file="$RUN_DIR/share"
+  {
+    for i in "${SV_ORDER[@]}"; do
+      if (( i == 0 )); then printf 'P\t%s\t%s\t%s\t%s\n' "${SV_NAME[0]}" "$MY_ADDR" "$MY_PORT" "${PUB[0]:-}"
+      else printf 'P\t%s\t%s\t%s\t%s\n' "${SV_NAME[$i]}" "${SV_DEST[$i]}" "${SV_PORT[$i]}" "${PUB[$i]:-}"; fi
+    done
+    while IFS= read -r line; do
+      case $line in 'this '*) known_line "$MY_ADDR" "$MY_PORT" "${line#this }" ;; ?*) printf '%s\n' "$line" ;; esac
+    done <<<"$hosts"
+  } >"$file"
+  for i in "${SV_ORDER[@]}"; do
+    [[ -n ${UPD[$i]:-} ]] || continue
+    run_name; base=$REPLY
+    request trust "" "${SV_NAME[$i]}" "$(( i == 0 ))"
+    { printf '%s\nrecord\n' "$REQ"; cat "$file"; } | remote_run "$i" "$base" 40 "$AGENT_SH"
+    if read_answer "$base" && [[ $A_KIND == ok ]]; then :
+    else echo "${SV_NAME[$i]}: ${A_ERR:-$A_TEXT}"; rc=1; UPD[$i]=""; fi
+  done
+  echo "Checking every way..."
+  for i in "${SV_ORDER[@]}"; do
+    [[ -n ${UPD[$i]:-} ]] || continue
+    if ! server_ask "$i" check 60; then echo "  ${SV_NAME[$i]}: $A_ERR"; rc=1; continue; fi
+    line=""; bad=0
+    for j in ${A_LINES[@]+"${A_LINES[@]}"}; do
+      case $j in 'ok|'*) line+=" ${j#ok|}" ;; 'bad|'*) j=${j#bad|}; echo "  ${SV_NAME[$i]} can't reach ${j%%|*}: ${j#*|}"; bad=1; rc=1 ;; esac
+    done
+    [[ -z $line ]] || echo "  ${SV_NAME[$i]} reaches$line"
+  done
+  if (( rc == 0 )); then echo "All set: olluter shows the same servers on every one of them."
+  else echo "Not everything worked. It is safe to run olluter --server share again." >&2; fi
+  return $rc
+}
+
+servers_forget() {  # servers_forget name ; on this computer: out of the list, and its key is no longer accepted
+  local i
+  share_untrust "$1"
+  servers_load
+  for (( i = 1; i < SERVER_COUNT; i++ )); do [[ ${SV_NAME[$i]} == "$1" ]] && SV_NAME[$i]=""; done
+  servers_save
+}
+
 servers_cli() {
-  local verb=${1:-list} i rc=0 REPLY A_DETAIL=""
+  local verb=${1:-list} i rc=0 REPLY REQ base A_DETAIL=""
   ASSUME_YES=0
   type -P ssh >/dev/null 2>&1 || { echo "olluter needs ssh for other servers, and it isn't installed." >&2; return 1; }
   (( $# )) && shift
   servers_load
   case $verb in
-    add) server_add "$@" ;;
+    add)
+      server_add "$@" || return
+      if (( ASSUME_YES )) || [[ ! -t 0 ]]; then echo "To give all your servers the same list:  olluter --server share"
+      else ASSUME_YES=0; yes_no "Show the same list on all your servers? They will be able to sign in to each other." && { ASSUME_YES=1; servers_share; }; fi
+      return 0 ;;
+    share) servers_share "$@" ;;
     list) server_list ;;
     name)
       [[ ${1:-} =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,23}$ ]] || { echo "Use: olluter --server name NAME (letters, digits, dots, dashes)" >&2; return 2; }
@@ -1879,13 +2177,23 @@ servers_cli() {
       server_index "${1:-}" || return 1
       i=$REPLY; SV_NAME[$i]=""; servers_save || return 1
       echo "$1 is out of the menu. Its sessions and its own olluter were not touched."
+      [[ ${2:-} == --everywhere ]] && share_untrust "$1"
+      for (( i = 1; i < SERVER_COUNT; i++ )); do
+        [[ -n ${SV_NAME[$i]} ]] || continue
+        if [[ ${2:-} == --everywhere ]]; then
+          run_dir || return 1
+          run_name; request forget "" "$1"; base=$REPLY; remote_run "$i" "$base" 20 "$AGENT_SH" <<<"$REQ"
+          if read_answer "$base" && [[ $A_KIND == ok ]]; then echo "It is out of the menu of ${SV_NAME[$i]} too, and can't sign in there with olluter's key."
+          else echo "${SV_NAME[$i]}: ${A_ERR:-$A_TEXT}. Run olluter --server remove $1 there."; rc=1; fi
+        elif [[ -n $MY_ADDR ]]; then echo "Your other servers still have it. On each one: olluter --server remove $1 --everywhere"; break; fi
+      done
       [[ -d $SV_DIR/$1 ]] && echo "The copies of its records are still in $SV_DIR/$1 (delete that folder if you don't want them)."
-      return 0 ;;
+      return $rc ;;
     update)
       if [[ -n ${1:-} ]]; then server_index "$1" && server_install "$REPLY"; return; fi
       for (( i = 1; i < SERVER_COUNT; i++ )); do server_install "$i" || rc=1; done
       return $rc ;;
-    *) echo "Use: olluter --server add | list | update | name | remove   (see olluter --help)" >&2; return 2 ;;
+    *) echo "Use: olluter --server add | share | list | update | name | remove   (see olluter --help)" >&2; return 2 ;;
   esac
 }
 
@@ -1914,6 +2222,8 @@ LIST_TOP=0         # first visible row (the list scrolls)
 LIST_MORE=""
 HELP_TOP=0
 PROMPT_TITLE=""; PROMPT_HELP=""
+SUMMARY=()         # what a move will do, on the right instead of the details
+JOB_TEXT=""; JOB_SECS=0; PICK_LABELS=()
 LAST_OUT=""        # what is on the screen now: an unchanged screen is not printed again
 
 # ====================================================================
@@ -1969,9 +2279,12 @@ wrap_text() {  # wrap_text "text" width  -> WRAP[]
 # cannot count, so previews show ".." for them. Invisible joiners are dropped.
 W4=$'[\xf0-\xf4][\x80-\xbf][\x80-\xbf][\x80-\xbf]'; W3=$'[\xe3-\xed][\x80-\xbf][\x80-\xbf]'
 JOINERS=$'s/\xe2\x80\x8d//g;s/\xef\xb8\x8f//g'
-preview_filter() {  # screen text on stdin -> its last lines, safe to show in a panel
-  LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C awk '
-    { gsub(/\t/, "    "); l[NR % 80] = $0; if ($0 ~ /[^ ]/) last = NR }
+preview_filter() {  # [1] ; screen text on stdin -> its last lines, safe to show in a panel
+  # with 1, the lines up to the first "D|" come before the screen and are all kept
+  LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C awk -v head="${1:-0}" '
+    { gsub(/\t/, "    ") }
+    head == 1 { print; if ($0 ~ /^D\|/) head = 0; next }
+    { n++; l[n % 80] = $0; if ($0 ~ /[^ ]/) last = n }
     END { for (i = (last > 40 ? last - 39 : 1); i <= last; i++) print l[i % 80] }' |
     LC_ALL=C sed -e "$JOINERS" -e "s/$W4/../g" -e "s/$W3/../g"
 }
@@ -2010,7 +2323,7 @@ rtext() {  # rtext "text" colour ; wrapped into the right panel
 state_style() {  # state -> SC (colour), SI (icon), SS (short text)
   case $1 in
     active)    SC=$OK;    SI=$ICON_ON;   SS="Active" ;;
-    notactive) SC=$WARN;  SI=$ICON_OFF;  SS="Not active" ;;
+    notactive) SC=$DIM;   SI=$ICON_OFF;  SS="Quiet" ;;
     archived)  SC=$DIM;   SI=$ICON_ARCH; SS="Archived" ;;
     offline)   SC=$DIM;   SI=$ICON_LOST; SS="Offline" ;;
     copy)      SC=$DIM;   SI=$ICON_ARCH; SS="Saved copy" ;;
@@ -2027,18 +2340,31 @@ filter_piece() {  # label count filter-name ; adds one part of the filter line
   else BAR+=" $t "; BARF+="$DIM $t $RST"; fi
 }
 
+server_line() {  # every server on one line, also those further down the list
+  local s i n vis="" fan="" t
+  for s in "${SV_ORDER[@]}"; do
+    n=0; for i in "${!SESSIONS[@]}"; do (( S_SRV[i] == s && S_LIVE[i] == 1 )) && n=$(( n + 1 )); done
+    t="  ${SV_NAME[$s]} "
+    (( ${#vis} + ${#t} + 4 > INNER_L )) && { vis+=" $ELL"; fan+=" $DIM$ELL$RST"; break; }
+    vis+=$t; fan+="  $ACC${SV_NAME[$s]}$RST "
+    if server_down "$s"; then vis+=$ICON_LOST; fan+="$BAD$ICON_LOST$RST"; else vis+=$n; fan+="$BOLD$n$RST"; fi
+  done
+  vis=${vis# }; fan=${fan# }
+  ladd "$vis" "$fan"; ladd "" ""
+}
+
 build_list_panel() {  # needs INNER_L and LH
   LVIS=(); LFAN=(); LROWS=0; LIST_MORE=""
   local r slot i vis fan hl row=0 total last name namew extra room mark wins above=0 below=0 SC SI SS REPLY BAR="" BARF=""
-  local slots=() grouped=0
+  local slots=() grouped=0 last_w run head
   (( VIEW < 0 )) && grouped=1
   if (( INNER_L >= 49 )); then
     filter_piece All "$COUNT_ALL" all; filter_piece Active "$COUNT_ACTIVE" active
-    filter_piece "Not active" "$COUNT_NOT_ACTIVE" notactive; filter_piece Archived "$COUNT_ARCHIVED" archived
+    filter_piece Quiet "$COUNT_NOT_ACTIVE" notactive; filter_piece Archived "$COUNT_ARCHIVED" archived
   else
     case $FILTER in
       all) filter_piece All "$COUNT_ALL" all ;; active) filter_piece Active "$COUNT_ACTIVE" active ;;
-      notactive) filter_piece "Not active" "$COUNT_NOT_ACTIVE" notactive ;;
+      notactive) filter_piece Quiet "$COUNT_NOT_ACTIVE" notactive ;;
       *) filter_piece Archived "$COUNT_ARCHIVED" archived ;;
     esac
     BAR+=" (f changes)"; BARF+="$DIM (f changes)$RST"
@@ -2063,7 +2389,7 @@ build_list_panel() {  # needs INNER_L and LH
     server_state "$VIEW"
     [[ -n $REPLY ]] && { trunc " ${SV_NAME[$VIEW]}: $REPLY" "$INNER_L"; ladd "$REPLY" "$WARN$REPLY$RST"; }
   fi
-  ladd "" ""
+  if (( grouped )); then server_line; else ladd "" ""; fi
   if (( VISIBLE == 0 )) && ! { (( grouped )) && ! filtered; }; then
     if [[ -n $SEARCH ]]; then
       ladd " No sessions match this search." " ${BOLD}No sessions match this search.$RST"
@@ -2079,18 +2405,25 @@ build_list_panel() {  # needs INNER_L and LH
   fi
   # A filtered view lists only its matching rows, never the free slots.
   if (( grouped )); then       # a heading per server: "h2", or "e2" when it has no sessions
-    last=-1
+    last=-1; r=0
     for slot in "${!ROW_AT[@]}"; do
       i=${S_SRV[${ROW_AT[$slot]}]}
-      while (( last < i )); do
-        last=$(( last + 1 ))
-        (( last == i )) || ! filtered || continue
-        slots+=("h$last"); (( last == i )) || slots+=("e$last")
-      done
+      if (( i != last )); then
+        while (( SV_ORDER[r] != i )); do
+          filtered || slots+=("h${SV_ORDER[$r]}" "e${SV_ORDER[$r]}")
+          r=$(( r + 1 ))
+        done
+        slots+=("h$i"); last=$i; r=$(( r + 1 ))
+      fi
       slots+=("$slot")
     done
     if ! filtered; then
-      for (( i = last + 1; i < SERVER_COUNT; i++ )); do slots+=("h$i" "e$i"); done
+      for (( ; r < ${#SV_ORDER[@]}; r++ )); do slots+=("h${SV_ORDER[$r]}" "e${SV_ORDER[$r]}"); done
+    fi
+    # with room to spare, an empty line between the servers
+    if (( ${#slots[@]} + SERVER_COUNT <= LH - LROWS + 1 )); then
+      local tight=("${slots[@]}"); slots=()
+      for slot in "${tight[@]}"; do [[ $slot == h* && ${#slots[@]} -gt 0 ]] && slots+=(b); slots+=("$slot"); done
     fi
   elif filtered; then slots=("${!ROW_AT[@]}")
   else for (( slot = FIRST_SLOT; slot <= MAXSLOT; slot++ )); do slots+=("$slot"); done; fi
@@ -2105,16 +2438,22 @@ build_list_panel() {  # needs INNER_L and LH
   # keep the heading of the first row in sight
   (( LIST_TOP == row && row > 0 && room > 1 )) && [[ ${slots[$(( row - 1 ))]} == h* ]] && LIST_TOP=$(( row - 1 ))
   last=$(( LIST_TOP + room )); (( last > total )) && last=$total
-  # pointer 2 + number 2 + gap 2 + NAME + gap 1 + note/in-use marks 3 + [windows 7] + state 13
-  extra=23; (( INNER_L >= 48 )) && extra=30
+  # pointer 2 + number 2 + gap 2 + NAME + gap 1 + note/in-use marks 3 + [program 13] + state 13
+  extra=23; (( INNER_L >= 52 )) && extra=36
   namew=$(( INNER_L - extra ))
   for (( r = LIST_TOP; r < last; r++ )); do
     slot=${slots[$r]}
     case $slot in
       h*)
         i=${slot#h}; server_state "$i"; trunc "$REPLY" $(( INNER_L - ${#SV_NAME[$i]} - 4 )); wins=$REPLY
-        ladd " ${SV_NAME[$i]}${wins:+   $wins}" " $ACC$BOLD${SV_NAME[$i]}$RST${wins:+   $WARN$wins$RST}"
+        if [[ -n $wins ]]; then ladd " ${SV_NAME[$i]}   $wins" " $ACC$BOLD${SV_NAME[$i]}$RST   $WARN$wins$RST"; continue; fi
+        run=0; for above in "${!SESSIONS[@]}"; do (( S_SRV[above] == i && S_LIVE[above] == 1 )) && run=$(( run + 1 )); done; above=0
+        head=""; (( i == 0 && INNER_L >= 44 )) && head="you are here"
+        last_w=""; (( run )) && last_w="$run running"
+        rep ' ' $(( INNER_L - ${#SV_NAME[$i]} - ${#head} - ${#last_w} - 5 ))
+        ladd " ${SV_NAME[$i]}   $head$REPLY$last_w" " $ACC$BOLD${SV_NAME[$i]}$RST   $OK$head$RST$REPLY$DIM$last_w$RST"
         continue ;;
+      b) ladd "" ""; continue ;;
       e*)
         ladd "      no sessions" "$FAINT      no sessions$RST"; continue ;;
     esac
@@ -2133,8 +2472,10 @@ build_list_panel() {  # needs INNER_L and LH
     mark=" "; [[ -n ${S_NOTE[$i]} ]] && mark=$NOTE_ICON
     if [[ ${S_ATT[$i]} != 0 ]]; then mark+=$DOT; else mark+=" "; fi
     wins=""
-    if (( extra == 30 )); then
-      printf -v wins '%2d win ' "${S_WINS[$i]}"; [[ ${#wins} == 7 ]] || wins="99+win "
+    if (( extra == 36 )); then           # what is running, and how many windows when there are more
+      is_shell "${S_CMD[$i]:-sh}" || { plain "${S_CMD[$i]}"; wins=$REPLY; }
+      last_w=""; (( S_WINS[i] > 1 )) && last_w=" x${S_WINS[$i]}"
+      trunc "$wins" $(( 12 - ${#last_w} )); padr "$REPLY$last_w" 13; wins=$REPLY
     fi
     printf -v vis '%2d  ' "$slot"
     padr "$SI $SS" 13; SS=$REPLY
@@ -2148,7 +2489,7 @@ build_list_panel() {  # needs INNER_L and LH
     fi
   done
   for (( r = 0; r < total; r++ )); do
-    [[ ${slots[$r]} == [he]* ]] && continue
+    [[ ${slots[$r]} == [heb]* ]] && continue
     if (( r < LIST_TOP )); then above=$(( above + 1 )); elif (( r >= last )); then below=$(( below + 1 )); fi
   done
   (( above > 0 )) && LIST_MORE="$UP $above more"
@@ -2173,7 +2514,7 @@ live_details() {  # live_details $id ; asks tmux once
   done < <(tmux list-windows -t "$1:" -F 'W|#{window_index}|#{window_active}|#{window_name}' \; \
              display-message -p -t "$1:" 'C|#{pane_current_command}' \; \
              display-message -p -t "$1:" 'D|#{pane_current_path}' \; \
-             capture-pane -p -t "$1:" 2>/dev/null | preview_filter)
+             capture-pane -p -t "$1:" 2>/dev/null | preview_filter 1)
   is_shell "$D_CMD" && D_CMD=""
 }
 
@@ -2216,6 +2557,15 @@ rfield() {  # rfield label text ; one "label  text" line
 
 build_detail_panel() {  # needs INNER_R, RH, COMPACT
   RVIS=(); RFAN=(); RROWS=0; DET_SHOWN=""
+  if (( ${#SUMMARY[@]} )); then          # a move is being prepared
+    for line in "${SUMMARY[@]}"; do
+      case $line in
+        '#'*) plain "${line#?}"; rtext "$REPLY" "$ACC$BOLD" ;; '') (( COMPACT )) || radd "" "" ;;
+        "$ESC["*) t=${line#*m}; rtext "$t" "${line%"$t"}" ;; *) plain "$line"; rtext "$REPLY" "" ;;
+      esac
+    done
+    return
+  fi
   local i w=$INNER_R line wi wa wn wnames="" shown=0 n room note_max t SC SI SS REPLY
   if (( VISIBLE == 0 )); then
     if filtered; then
@@ -2335,26 +2685,29 @@ row_actions() {  # ACTIONS = what can be done with the highlighted row
     ACTIONS=("o|Bring back on...|bring" "b|Back|back")
   elif [[ ${S_LIVE[$SELECTED]:-1} == 1 ]]; then
     ACTIONS=("o|Open|open" "r|Rename|rename" "e|Edit note|note" "a|Archive|archive" "c|Close|close" "b|Back|back")
+    (( SERVER_COUNT > 1 )) && ACTIONS=("${ACTIONS[0]}" "m|Move|move" "${ACTIONS[@]:1}")
   else
     ACTIONS=("o|Bring back|restore" "r|Rename|rename" "e|Edit note|note" "c|Remove|remove" "b|Back|back")
   fi
+  return 0
 }
 
-list_keys() {  # width -> KEYS1 KEYS2
+list_keys() {  # width -> KEYS1 KEYS2 ; only what is needed most, "?" has the rest
   local w=$1 REPLY items=() view=()
-  (( SERVER_COUNT > 1 )) && view=("v|Servers")
-  # leaving and the full list of keys come first where space is short
+  row_actions
   if (( VISIBLE == 0 )); then items=("n|New session")
   elif [[ -n $TYPED && -z ${ROW_AT[10#$TYPED]:-} ]]; then items=("$ENT|New session here")
-  else row_actions; items=("$ENT|Actions" "${ACTIONS[@]:0:${#ACTIONS[@]}-1}"); fi
-  local it short=()
-  for it in "${items[@]}"; do [[ $it == *'|'*'|'* ]] && it=${it%|*}; short+=("$it"); done
-  key_line "$w" "${short[@]}"; KEYS1=$REPLY
-  if (( w >= 92 )); then
-    key_line "$w" "$UPDN|Choose" "n|New" ${view[@]+"${view[@]}"} "f|Filter" "/|Search" "m|Reorder" "s|Renumber" "?|All keys" "ctrl-x|Leave"
   else
-    key_line "$w" "?|All keys" "ctrl-x|Leave" "n|New" ${view[@]+"${view[@]}"} "f|Filter" "/|Search" "m|Reorder" "s|Renumber"
+    items=("$ENT|$(it=${ACTIONS[0]#*|}; echo "${it%|*}")")
+    [[ " ${ACTIONS[*]}" == *"m|Move|move"* ]] && items+=("m|Move to server")
+    [[ " ${ACTIONS[*]}" == *"|note"* ]] && items+=("e|Note")
+    items+=("space|More actions")
   fi
+  key_line "$w" "${items[@]}"; KEYS1=$REPLY
+  (( SERVER_COUNT > 1 )) && view=("v|One server")
+  (( SERVER_COUNT > 1 && VIEW >= 0 )) && view=("v|Next server")
+  if (( w >= 72 )); then key_line "$w" "n|New" "/|Search" ${view[@]+"${view[@]}"} "f|Filter" "?|All keys" "q|Leave"
+  else key_line "$w" "?|All keys" "q|Leave" "n|New" "/|Search" ${view[@]+"${view[@]}"} "f|Filter"; fi
   KEYS2=$REPLY
 }
 
@@ -2365,29 +2718,32 @@ HELP_TEXT=(
   "#On the list"
   "$UPDN or j k|Choose a session. Its details and note show on the right."
   "a number|Jump to that slot. A free slot's number and Enter starts a session there."
-  "$ENT|Actions for the highlighted session."
-  "o|Open it. For one that is not running: bring it back."
+  "$ENT or o|Open it. For one that is not running: bring it back."
+  "space|Everything you can do with it, as buttons."
+  "m|Move it to another server. Claude goes on there with the same conversation."
   "r|Rename it."
   "e|Edit its note."
   "a|Archive it: save it, then close it. You can bring it back later."
   "c|Close it for good, together with its record. For one that is not running: remove its record."
   "g|Bring back every session that stopped with a restart. Archived ones stay archived."
   "n|New session."
-  "f|Show all, active, not active or archived sessions."
+  "f|Show all, active, quiet or archived sessions."
   "v|With other servers added: show all of them, or one at a time."
   "/|Search names and notes. Esc clears the search."
-  "m|Reorder: $UPDN moves the orange row, $ENT drops it, Esc puts it back."
+  "shift $UPDN|Move it up or down in the list. If your terminal lacks these keys: p, then $UPDN and $ENT."
   "s|Renumber the slots, closing the gaps."
   "? or h|This help."
   "ctrl-x or q|Leave olluter. Your sessions keep running."
   "#What the states mean"
   "Active|Open somewhere, or something was printed in the last $ACTIVE_MINUTES minutes."
-  "Not active|Still running, but quiet."
+  "Quiet|Still running, but nothing was printed for a while."
   "Archived|Not running. Its record is kept, so you can bring it back."
   "Not running|It stopped with a restart of the computer or of tmux."
   "Offline|Its server can't be reached. You see the last copy saved on this computer."
   "Saved copy|Its server lost its records, for example after a new disk. The copy is on this computer."
   "#Other servers"
+  "|To see the same servers wherever you start olluter: olluter --server share. Needed once, and after adding a server."
+  "|m moves a session. You choose the server and whether its project folder goes along. The original is archived once the new one runs. Programs other than Claude are not started again."
   "|Add one with olluter --server add NAME USER@ADDRESS. Every key works on its sessions too, and ctrl-b d brings you back here."
   "|With all servers on screen the rows are just counted. Press v to see one server with its own numbers and free slots."
   "|When a server is offline, o can bring a session back on another one, from its saved copy. Programs are not started again."
@@ -2464,12 +2820,12 @@ draw() {
   [[ $COLS =~ ^[1-9][0-9]*$ ]] || COLS=$(tput cols 2>/dev/null || echo 80)
   if [[ $MODE == help ]]; then draw_help; paint; return; fi
   (( COLS < 44 )) && COLS=44
-  total=$(( COLS - 4 )); (( total > 132 )) && total=132
+  total=$(( COLS - 4 )); (( total > 144 )) && total=144
   (( total >= 92 )) && side=1
   # the window always holds: the panels, then four lines that depend on the mode
   if (( side )); then
-    WL=$(( total / 2 )); (( WL > 64 )) && WL=64; WR=$(( total - WL - 1 )); COMPACT=0
-    LH=$(( ROWS - 7 )); (( LH > 32 )) && LH=32; (( LH < 6 )) && LH=6; RH=$LH
+    WL=$(( total / 2 )); (( WL > 72 )) && WL=72; WR=$(( total - WL - 1 )); COMPACT=0
+    LH=$(( ROWS - 7 )); (( LH > 60 )) && LH=60; (( LH < 6 )) && LH=6; RH=$LH
   else
     WL=$total; (( WL > 80 )) && WL=80; WR=$WL; COMPACT=1
     r=$(( ROWS - 9 )); (( r < 9 )) && r=9
@@ -2518,7 +2874,7 @@ draw() {
     list)
       list_keys "$COLS"
       b=("$KEYS1" "$KEYS2" "")
-      if [[ -n $TYPED ]]; then b[2]="   ${DIM}Slot:$RST $BOLD$TYPED$RST${ACC}_$RST  $DIM(Enter selects it)$RST"
+      if [[ -n $TYPED ]]; then b[2]="   ${DIM}Slot:$RST $BOLD$TYPED$RST${ACC}_$RST  $DIM($ENT opens it)$RST"
       elif [[ -n $FLASH ]]; then b[2]="   $FLASH"; fi ;;
     search)
       plain "$SEARCH"
@@ -2546,11 +2902,14 @@ draw() {
       key_line "$COLS" "$UPDN|Move it" "$ENT|Drop it here" "Esc|Put it back"; b[1]=$REPLY ;;
     pick)
       b[0]="   $BOLD$PROMPT_TITLE$RST"; b[1]="  "
-      for r in "${!PICKS[@]}"; do
+      for r in "${!PICK_LABELS[@]}"; do
         y=$BTN; (( r == PICK_AT )) && y=$BTN_ON
-        b[1]+=" $y $(( r + 1 )) ${SV_NAME[${PICKS[$r]}]} $RST"
+        b[1]+=" $y $(( r + 1 )) ${PICK_LABELS[$r]} $RST"
       done
       key_line "$COLS" "$LR and $ENT|Choose" "a number|Choose it" "Esc|Cancel"; b[2]=$REPLY ;;
+    busy)
+      plain "$JOB_TEXT"; t=""; (( JOB_SECS > 1 )) && t="   $(( JOB_SECS / 60 )):$(printf %02d $(( JOB_SECS % 60 )))"
+      b[0]="   $ACC$BOLD$REPLY$ELL$RST$DIM$t$RST"; key_line "$COLS" "Esc|Stop, and leave everything as it was"; b[1]=$REPLY ;;
     prompt)
       plain "$PROMPT_TITLE"
       b[0]="   $BOLD$REPLY$RST"; b[1]="   $DIM$PROMPT_HELP$RST" ;;
@@ -2963,6 +3322,7 @@ run_action() {  # open | restore | rename | note | archive | close | remove | ba
     open) open_session "$TARGET" ;;
     restore) restore_saved ;;
     bring) bring_back_elsewhere ;;
+    move) move_session ;;
     rename) rename_row ;;
     note) edit_note ;;
     archive|close|remove) MODE=confirm; CONFIRM=1; CONFIRM_KIND=$1 ;;
@@ -2971,7 +3331,7 @@ run_action() {  # open | restore | rename | note | archive | close | remove | ba
 
 action_key() {  # run the action whose key was pressed, if the row has it
   local it k
-  case $KEY in O) k=o ;; R) k=r ;; E) k=e ;; A) k=a ;; C) k=c ;; B) k=b ;; *) k=$KEY ;; esac
+  case $KEY in O) k=o ;; R) k=r ;; E) k=e ;; A) k=a ;; C) k=c ;; B) k=b ;; M) k=m ;; *) k=$KEY ;; esac
   for it in "${ACTIONS[@]}"; do
     [[ ${it%%|*} == "$k" ]] && { run_action "${it##*|}"; return 0; }
   done
@@ -3120,26 +3480,16 @@ open_remote() {
 }
 
 pick_server() {  # pick_server "title" preferred [server to leave out] -> PICK ; 1 = cancelled
-  local i keep=$MODE saved_tty
-  PICKS=(); PICK_AT=0; PROMPT_TITLE=$1
-  for (( i = 0; i < SERVER_COUNT; i++ )); do
+  local i at=0 picks=() labels=()
+  for i in "${SV_ORDER[@]}"; do
     [[ $i == "${3:-}" ]] || server_down "$i" && continue
-    (( i == $2 )) && PICK_AT=${#PICKS[@]}
-    PICKS+=("$i")
+    [[ $i == "$2" ]] && at=${#picks[@]}
+    picks+=("$i"); labels+=("${SV_NAME[$i]}")
   done
-  if (( ${#PICKS[@]} == 1 )); then PICK=${PICKS[0]}; return 0; fi
-  MODE=pick
-  while true; do
-    draw; NEED_DRAW=1
-    read_key || continue
-    case $KEY in
-      LEFT|UP|h) PICK_AT=$(( (PICK_AT + ${#PICKS[@]} - 1) % ${#PICKS[@]} )) ;;
-      RIGHT|DOWN|TAB|l) PICK_AT=$(( (PICK_AT + 1) % ${#PICKS[@]} )) ;;
-      [1-9]) (( KEY <= ${#PICKS[@]} )) && { PICK=${PICKS[$(( KEY - 1 ))]}; MODE=$keep; return 0; } ;;
-      ENTER) PICK=${PICKS[$PICK_AT]}; MODE=$keep; return 0 ;;
-      ESC|q|Q|CTRL_X) MODE=$keep; NEED_DRAW=1; return 1 ;;
-    esac
-  done
+  (( ${#picks[@]} )) || { flash_warn "No other server can be reached right now."; return 1; }
+  if (( ${#picks[@]} == 1 )); then PICK=${picks[0]}; return 0; fi
+  choose "$1" "$at" "${labels[@]}" || return 1
+  PICK=${picks[$CHOICE]}
 }
 
 bring_back_elsewhere() {  # rebuild the target on another server, from the copy kept here
@@ -3157,17 +3507,28 @@ bring_back_elsewhere() {  # rebuild the target on another server, from the copy 
   return 0
 }
 
-import_record() {  # import_record file ; a copy of someone's record becomes a new session here
-  local id out rc
+import_record() {  # import_record file [moved] ; a copy of someone's record becomes a new session here
+  local id out rc body origin old
   IMPORT_ID=""
   if ! rec_valid "$1" || LC_ALL=C grep -q '[[:cntrl:]]' "$1"; then flash_bad "That copy is damaged; nothing was changed."; return 1; fi
-  id=$(new_session_id)
-  { printf 'format=1\nid=%s\nstatus=lost\n' "$id"
-    sed '$d' "$1" | LC_ALL=C sed -e 1d -e '/^id=/d' -e '/^status=/d' -e '/^server_pid=/d' -e '/^server_start=/d'; } | rec_save "$id" ||
+  id=$(new_session_id); origin=""
+  if [[ -n ${2:-} ]]; then       # a moved session remembers where it began, however often it moves
+    body=$(sed '$d' "$1"); origin=$(rec_body_field "$body" origin); [[ -n $origin ]] || origin=$(rec_body_field "$body" id)
+    [[ $origin =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || origin=""
+  fi
+  { printf 'format=1\nid=%s\nstatus=lost\norigin=%s\n' "$id" "$origin"
+    sed '$d' "$1" | LC_ALL=C sed -e 1d -e '/^id=/d' -e '/^origin=/d' -e '/^status=/d' -e '/^server_pid=/d' -e '/^server_start=/d'; } | rec_save "$id" ||
     { flash_bad "Couldn't write the record; nothing was changed."; return 1; }
   out=$(restore_record "$id" force 2>&1); rc=$?
   out=${out%%$'\n'*}
-  if (( rc == 0 )); then IMPORT_ID=$id; flash_ok "$out"
+  if (( rc == 0 )); then
+    IMPORT_ID=$id; flash_ok "$out"
+    # it is back: what it left behind here when it moved away is out of date
+    for old in $([[ -n $origin ]] && rec_list 2>/dev/null); do
+      [[ $old != "$id" && $(rec_field "$old" status) == archived ]] || continue
+      [[ $old == "$origin" || $(rec_field "$old" origin) == "$origin" ]] || continue
+      REPLACED="$OLLUTER_STATE_DIR/replaced/$(date +%Y-%m-%d_%H%M%S)"; set_aside "$OLLUTER_REC_DIR/$old.rec"
+    done
   else rec_delete "$id"; flash_warn "${out% Its record was kept.}"; fi
   return $rc
 }
@@ -3185,14 +3546,419 @@ cycle_view() {
   if (( SERVER_COUNT < 2 )); then
     flash_info "Only this computer so far. Add a server with: olluter --server add NAME USER@ADDRESS"; return
   fi
-  VIEW=$(( VIEW + 1 )); (( VIEW >= SERVER_COUNT )) && VIEW=-1
+  local r next=-1             # all of them, then one by one in the order of the list
+  for r in "${!SV_ORDER[@]}"; do
+    if (( VIEW < 0 )); then next=${SV_ORDER[0]}; break; fi
+    (( SV_ORDER[r] == VIEW )) && { next=${SV_ORDER[$(( r + 1 ))]:--1}; break; }
+  done
+  VIEW=$next
   LIST_TOP=0
   load_sessions
 }
 
 # ====================================================================
+#  moving a session to another server (m)
+# ====================================================================
+#
+# In this order, so that a problem at any point leaves the original as it is:
+#   questions, project folder, record, Claude conversations, the new session,
+#   and only when that runs: archive the original.
+MOVE_ERR=""; MOVE_FILE=""; MOVE_OUT=""
+
+job_wait() {  # job_wait base "what is happening" ; shows it, Esc stops it -> 1 when it was stopped
+  local base=$1 since=$SECONDS keep=$MODE wait=1 stopped=0
+  (( BASH_VERSINFO[0] >= 4 )) && wait=0.2
+  MODE=busy; JOB_TEXT=$2
+  while [[ ! -e $base.rc ]]; do
+    JOB_SECS=$(( SECONDS - since )); draw
+    read_key "$wait" || continue
+    if [[ $KEY == ESC && $stopped == 0 && -s $base.pid ]]; then
+      stopped=1; JOB_TEXT="Stopping"; kill "$(<"$base.pid")" 2>/dev/null
+    fi
+  done
+  MODE=$keep; NEED_DRAW=1
+  return $stopped
+}
+
+move_ask() {  # move_ask number "what is happening" seconds verb [key] [text] [note] [slot] -> A_ values ; 1 = MOVE_ERR
+  local i=$1 what=$2 limit=$3 base REPLY REQ rc; shift 3
+  run_name; base=$REPLY; request "$@"
+  if [[ $1 == import ]]; then { printf '%s\nrecord\n' "$REQ"; cat -- "$MOVE_FILE"; } | remote_run "$i" "$base" "$limit" "$AGENT_SH" &
+  else remote_run "$i" "$base" "$limit" "$AGENT_SH" <<<"$REQ" & fi
+  job_wait "$base" "$what"; rc=$?
+  move_result "$i" "$base" "$rc"
+}
+move_result() {  # move_result number base stopped
+  local ok=0
+  read_answer "$2" || ok=1
+  MOVE_ERR=""
+  if (( $3 )); then MOVE_ERR="Stopped."; ok=1
+  elif (( ok )); then MOVE_ERR="${SV_NAME[$1]}: ${A_ERR:-no answer}."
+  elif [[ $A_KIND == bad || $A_KIND == warn ]]; then MOVE_ERR="${SV_NAME[$1]}: $A_TEXT"; ok=1; fi
+  MOVE_OUT="$2.out"
+  return $ok
+}
+
+agent_raw() { local SSH_ARGS; ssh_args "$1"; ( run_there "$1" "$AGENT_SH" ); }     # question on stdin, raw answer on stdout
+
+move_files() {  # move_files from to folder|chat path "what" [list of files there] ["home|folder"]
+  local from=$1 to=$2 kind=$3 path=$4 what=$5 list=${6:-} base REPLY REQ ask rc at
+  run_name; base=$REPLY
+  request unpack "$path" "$kind"; ask=$REQ; request "pack-$kind" "$path"
+  {
+    printf '%s\nrecord\n' "$ask"
+    { printf '%s\n' "$REQ"; [[ -z $list ]] || { echo record; cat -- "$list"; }; } | agent_raw "$from" 2>"$base.why"
+    echo "$?" >"$base.sent"
+  } 2>/dev/null | remote_run "$to" "$base" 28800 "$AGENT_SH" &
+  job_wait "$base" "$what"; rc=$?
+  if ! move_result "$to" "$base" "$rc"; then
+    [[ $rc == 0 && -s $base.why ]] && MOVE_ERR="${SV_NAME[$from]}: $(tail -n 1 "$base.why" | clean_text)"
+    return 1
+  fi
+  at=${A_LINES[0]:-}; at=${at#waiting|}
+  if [[ $(<"$base.sent") != 0 ]]; then
+    MOVE_ERR="${SV_NAME[$from]}: $(grep -v 'Exiting with failure' "$base.why" | tail -n 1 | clean_text)"; ask=$MOVE_ERR
+    move_ask "$to" "Tidying up" 60 unpack-drop "$path" "$kind" "$at"; MOVE_ERR=$ask
+    return 1
+  fi
+  move_ask "$to" "Putting it in place" 3600 unpack-done "$path" "$kind" "$at" "${7:-}"
+}
+
+human() {  # human kilobytes -> REPLY
+  if (( $1 >= 1048576 )); then REPLY="$(( $1 / 1048576 )).$(( $1 % 1048576 * 10 / 1048576 )) GB"
+  elif (( $1 >= 1024 )); then REPLY="$(( $1 / 1024 )) MB"; else REPLY="$1 KB"; fi
+}
+
+choose() {  # choose "title" default label... -> CHOICE (from 0) ; 1 = cancelled. y and n answer a yes/no question
+  local keep=$MODE yn=0
+  PROMPT_TITLE=$1; PICK_AT=$2; shift 2
+  PICK_LABELS=("$@"); [[ $1 == No,* ]] && yn=1
+  MODE=pick
+  while true; do
+    draw; NEED_DRAW=1
+    read_key || continue
+    case $KEY in
+      LEFT|UP|h) PICK_AT=$(( (PICK_AT + $# - 1) % $# )) ;;
+      RIGHT|DOWN|TAB|l) PICK_AT=$(( (PICK_AT + 1) % $# )) ;;
+      [1-9]) (( KEY <= $# )) && { CHOICE=$(( KEY - 1 )); break; } ;;
+      y|Y) (( yn )) && { CHOICE=1; break; } ;;
+      n|N) (( yn )) && { CHOICE=0; break; } ;;
+      ENTER) CHOICE=$PICK_AT; break ;;
+      ESC|q|Q|CTRL_X) MODE=$keep; return 1 ;;
+    esac
+  done
+  MODE=$keep; return 0
+}
+
+move_session() {
+  local keep=$SELECTED
+  if (( SERVER_COUNT < 2 )); then flash_info "There is no other server yet. Add one with: olluter --server add NAME USER@ADDRESS"; return; fi
+  if [[ $TARGET_STATE == copy ]] || server_down "$TARGET_SRV"; then bring_back_elsewhere; return; fi
+  if (( ! TARGET_LIVE )); then flash_info "\"$TARGET\" is not running. Press $ENT to bring it back first, then m."; return; fi
+  SUMMARY=("#Move \"$TARGET\"" "From ${SV_NAME[$TARGET_SRV]}")
+  run_dir && move_steps
+  [[ -n ${MOVE_FILE:-} ]] && rm -f -- "$MOVE_FILE"
+  SUMMARY=(); MODE=list; NEED_DRAW=1
+}
+
+move_steps() {
+  local name=$TARGET from=$TARGET_SRV id=$TARGET_ID to i line title REPLY home="" folder="" copy=0 have=0 size=0 free=0 list=""
+  local chats=() busy=0 progs=() claude=no resume="" key body cid said="" label
+  MOVE_FILE=""
+  [[ -n $id ]] || id=$(session_id "$name")
+  label="${SV_NAME[$from]}: nothing was changed, \"$name\" still runs there."
+
+  pick_server "Move \"$name\" to which server?" "" "$from" || { flash_info "Cancelled. Nothing was moved."; return; }
+  to=$PICK
+  SUMMARY=("#Move \"$name\"" "${SV_NAME[$from]}  ->  ${SV_NAME[$to]}")
+
+  move_ask "$from" "Looking at \"$name\"" 60 move-info "$id" || { flash_bad "$MOVE_ERR" "Nothing was moved."; return; }
+  for line in ${A_LINES[@]+"${A_LINES[@]}"}; do
+    line=${line//[[:cntrl:]]/ }
+    case $line in
+      'home|'*) home=${line#home|} ;;
+      'folder|'*) folder=${line#folder|} ;;
+      'claude|'*) line=${line#claude|}; chats+=("${line%%|*}"); [[ ${line#*|} == busy ]] && busy=1 ;;
+      'program|'*) progs+=("${line#program|}") ;;
+    esac
+  done
+
+  # the project folder: always a question
+  while true; do
+    have=0; size=0
+    move_ask "$to" "Asking ${SV_NAME[$to]}" 60 move-ready "$name" "$folder" "${chats[*]-}" || { flash_bad "$MOVE_ERR" "Nothing was moved."; return; }
+    for line in ${A_LINES[@]+"${A_LINES[@]}"}; do
+      case $line in
+        'claude|'*) claude=${line#claude|} ;; 'folder|yes') have=1 ;;
+        'free|'*) free=${line#free|}; [[ $free =~ ^[0-9]{1,18}$ ]] || free=0 ;;
+        'taken|'*) flash_warn "${SV_NAME[$to]} already runs a session called \"$name\". Rename one of them first (r)."; return ;;
+        'open|'*) flash_warn "This conversation is already open in Claude on ${SV_NAME[$to]}. Close it there first."; return ;;
+      esac
+    done
+    if [[ -z $folder ]]; then
+      choose "Should a project folder go along?" 0 "No folder" "Choose one..." || { flash_info "Cancelled. Nothing was moved."; return; }
+      (( CHOICE == 0 )) && break
+    else
+      move_ask "$from" "Measuring ~/$folder" 120 folder-size "" "$folder" || { flash_bad "$MOVE_ERR" "Nothing was moved."; return; }
+      size=${A_LINES[0]:-0}; [[ $size =~ ^[0-9]{1,18}$ ]] || size=0
+      human "$size"
+      if (( size == 0 )); then flash_warn "There is no folder ~/$folder on ${SV_NAME[$from]}."; folder=""; continue
+      elif (( have )); then
+        choose "~/$folder is on ${SV_NAME[$to]} already. Bring over what is newer here?" 0 "No, use the one there" "Yes, only newer files" "Another folder..." || { flash_info "Cancelled. Nothing was moved."; return; }
+      else
+        choose "Should ~/$folder go along ($REPLY)?" 1 "No" "Yes, copy it" "Another folder..." || { flash_info "Cancelled. Nothing was moved."; return; }
+      fi
+      (( CHOICE < 2 )) && { copy=$CHOICE; break; }
+    fi
+    ask "Which folder should go along?" "Inside the home folder on ${SV_NAME[$from]}, like projects/shop.     Esc = no folder" "${folder:-projects/}" || ANSWER=""
+    folder=${ANSWER#"$home/"}; folder=${folder#\~/}; folder=${folder%/}
+    if [[ -n $folder ]] && ! safe_folder "$folder"; then folder=""; fi
+  done
+  if (( copy && have == 0 && free > 0 && size > free )); then
+    flash_warn "~/$folder does not fit on ${SV_NAME[$to]}. Nothing was moved."; return
+  fi
+
+  # what will happen, then the last question
+  SUMMARY+=("" "Name, note, windows and old screen text go along.")
+  if (( ${#chats[@]} )); then
+    if [[ $claude == yes ]]; then
+      resume=resume; SUMMARY+=("" "${OK}Claude goes on there with the same conversation." "It may first ask whether you trust the folder: open the session to answer.")
+      (( busy )) && SUMMARY+=("" "${WARN}Claude is working right now. The move cuts that short, and you have to tell it to go on.")
+    else SUMMARY+=("" "${WARN}Claude is not installed on ${SV_NAME[$to]}: the conversation can't go on there."); fi
+  fi
+  (( ${#progs[@]} )) && SUMMARY+=("" "${WARN}This stops, and is not started again: ${progs[*]}")
+  if (( copy && have )); then SUMMARY+=("" "Newer files of ~/$folder go along. Files that are newer on ${SV_NAME[$to]} stay.")
+  elif (( copy )); then human "$size"; SUMMARY+=("" "~/$folder goes along ($REPLY). It also stays on ${SV_NAME[$from]}.")
+  elif (( have )); then SUMMARY+=("" "It uses the ~/$folder that is on ${SV_NAME[$to]}.")
+  else SUMMARY+=("" "No project folder goes along."); fi
+  SUMMARY+=("" "When it runs on ${SV_NAME[$to]}, the one on ${SV_NAME[$from]} is archived.")
+  title="Move \"$name\" to ${SV_NAME[$to]}?"
+  (( busy )) && [[ -n $resume ]] && title="Claude is working. Move \"$name\" to ${SV_NAME[$to]} anyway?"
+  choose "$title" 0 "No, go back" "Yes, move it" && (( CHOICE == 1 )) || { flash_info "Cancelled. Nothing was moved."; return; }
+
+  if (( copy )); then
+    if (( have )); then
+      move_ask "$to" "Comparing ~/$folder" 600 list-folder "" "$folder" || { flash_bad "$MOVE_ERR" "$label"; return; }
+      run_name; list=$REPLY; sed -n 's/^L //p' "$MOVE_OUT" >"$list"
+    fi
+    human "$size"
+    move_files "$from" "$to" folder "$folder" "Copying ~/$folder ($REPLY at most)" "$list" || { flash_bad "$MOVE_ERR" "$label"; return; }
+    said=" $A_TEXT"
+  fi
+
+  # the record as it is now, with the conversations that are open now
+  move_ask "$from" "Saving \"$name\"" 60 export "$id" || { flash_bad "$MOVE_ERR" "$label"; return; }
+  run_name; MOVE_FILE=$REPLY.rec; sed -n 's/^L //p' "$MOVE_OUT" >"$MOVE_FILE"
+  if ! rec_valid "$MOVE_FILE" || LC_ALL=C grep -q '[[:cntrl:]]' "$MOVE_FILE"; then flash_bad "The record did not arrive complete." "$label"; return; fi
+  if [[ -n $resume ]]; then
+    body=$(sed '$d' "$MOVE_FILE")
+    while IFS= read -r line; do
+      split_tabs "$(rec_unescape "${line#pane=}")"
+      rec_claude "$body" "${FIELDS[0]}.${FIELDS[1]:-}"; cid=$REPLY
+      [[ -n $cid ]] || continue
+      move_ask "$from" "Looking at the conversation" 60 chat-there "$cid" || { flash_bad "$MOVE_ERR" "$label"; return; }
+      [[ $A_KIND == ok ]] || continue             # a Claude in which nothing was said yet
+      move_files "$from" "$to" chat "$cid" "Copying the conversation" "" "$home|${FIELDS[3]:-}" || { flash_bad "$MOVE_ERR" "$label"; return; }
+    done < <(sed -n '/^pane=/p' <<<"$body")
+  fi
+
+  if ! move_ask "$to" "Starting \"$name\" on ${SV_NAME[$to]}" 90 import "" "" "" "${resume:-move}"; then
+    if [[ -n $A_ID ]]; then flash_warn "$MOVE_ERR The original on ${SV_NAME[$from]} keeps running."; else flash_bad "$MOVE_ERR" "$label"; fi
+    (( to > 0 )) && SV_NEXT[$to]=0
+    load_sessions; return
+  fi
+  key=$A_ID; (( to > 0 )) && { take_answer "$to"; key="${SV_NAME[$to]}:$A_ID"; }
+  if move_ask "$from" "Archiving the original" 60 archive "$id"; then
+    (( from > 0 )) && take_answer "$from"
+    flash_ok "Moved $BOLD$name$RST to ${SV_NAME[$to]}.$said"
+  else flash_warn "\"$name\" runs on ${SV_NAME[$to]} now, but the one on ${SV_NAME[$from]} could not be archived: $MOVE_ERR"; fi
+  FILTER=all; SEARCH=""
+  load_sessions; select_key "$key"; clamp_selection
+  (( to > 0 )) && SV_SYNC_NEXT[$to]=$(( SECONDS + 2 ))
+  return 0
+}
+
+# ====================================================================
 #  answering olluter on another computer (olluter --agent)
 # ====================================================================
+# ---- the two ends of a move (verbs of olluter --agent) ----
+#
+# Files arrive in a waiting place next to where they belong, and only a complete
+# delivery is put in place. A file that is newer here stays; a file that is
+# replaced goes to ~/.local/state/olluter/replaced first.
+DATA_MARK="olluter-data"
+
+safe_folder() {  # safe_folder path ; a folder inside the home folder, as typed after ~/
+  [[ -n $1 && $1 != /* && $1 != . && "/$1/" != */../* && "/$1/" != */./* && $1 != *//* && $1 != *[[:cntrl:]]* && $1 != .ssh* ]]
+}
+
+have_claude() {
+  local alone=()
+  type -P "$CLAUDE_CMD" >/dev/null 2>&1 || [[ -x $HOME/.local/bin/$CLAUDE_CMD ]] && return 0
+  type -P setsid >/dev/null 2>&1 && alone=(setsid)      # an interactive shell must not grab our terminal
+  ${alone[@]+"${alone[@]}"} "${SHELL:-bash}" -lic "command -v $CLAUDE_CMD" </dev/null 2>/dev/null | grep -q -- "$CLAUDE_CMD"
+}
+
+guess_folder() {  # guess_folder name folder... -> REPLY ; the project this session is about, seen from the home folder
+  local name=$1 d t n best="" long=0; shift
+  for d in "$@"; do
+    [[ $d == "$HOME"/* && -d $d ]] || continue
+    t=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null); [[ $t == "$HOME"/* ]] && d=$t
+    REPLY=${d#"$HOME"/}; safe_folder "$REPLY" && return 0
+  done
+  name=$(printf '%s' "$name" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cd 'a-z0-9')
+  for d in "$HOME"/projects/*/ "$HOME"/*/; do
+    d=${d%/}; [[ -d $d ]] || continue
+    n=$(printf '%s' "${d##*/}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cd 'a-z0-9')
+    # "OlluSisters Game" is about "ollusisters"; the longest match is the best one
+    (( ${#n} >= 3 && ${#n} > long )) && [[ $name == "$n"* ]] && { best=${d#"$HOME"/}; long=${#n}; }
+  done
+  REPLY=$best; [[ -n $REPLY ]]
+}
+
+move_info() {  # about the target: its conversations, other programs, and its project folder
+  local tty dir was REPLY size dirs=()
+  read_procs
+  while IFS='|' read -r tty dir; do
+    dirs+=("$dir")
+    if pane_claude "$tty"; then echo "claude|$C_ID|$C_STATUS"
+    else was=$(pane_command "$tty"); [[ -n $was ]] && echo "program|$was"; fi
+  done < <(tmux list-panes -s -t "${S_SID[$SELECTED]}" -F '#{pane_tty}|#{pane_current_path}' 2>/dev/null)
+  if guess_folder "$TARGET" ${dirs[@]+"${dirs[@]}"}; then echo "folder|$REPLY"; fi
+}
+
+move_ready() {  # move_ready folder "conversations" name ; can it come here?
+  local i
+  tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- "$3" && echo "taken|"
+  if have_claude; then echo "claude|yes"; else echo "claude|no"; fi
+  for i in $2; do claude_open "$i" && echo "open|$i"; done
+  [[ -n $1 && -e $HOME/$1 ]] && echo "folder|yes"
+  echo "free|$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+}
+
+folder_size() { du -sk "$HOME/$1" 2>/dev/null | awk '{ print $1 }'; }
+folder_files() { ( cd "$HOME/$1" 2>/dev/null && find . \( -type f -o -type l \) -printf '%s %Ts %p\n' 2>/dev/null ); }
+
+pack() {  # pack tar-options... ; the files themselves, on standard output
+  local rc
+  echo "$DATA_MARK"
+  tar -cf - "$@" | gzip -1
+  rc=("${PIPESTATUS[@]}")
+  (( rc[0] <= 1 && rc[1] == 0 ))              # 1: a file changed while it was read, which is fine
+}
+
+pack_folder() {  # pack_folder folder [list of the files that are there already]
+  safe_folder "$1" && [[ -d $HOME/$1 ]] || { echo "There is no folder ~/$1." >&2; return 1; }
+  if [[ -s ${2:-} ]]; then
+    folder_files "$1" | awk 'NR == FNR { have[$0] = 1; next } !($0 in have) { sub(/^[0-9]+ -?[0-9]+ /, ""); print }' "$2" - |
+      tr '\n' '\0' >"$2.new"
+    pack -C "$HOME/$1" --null --no-recursion -T "$2.new"; set -- $? "$2"; rm -f -- "$2.new"; return "$1"
+  fi
+  pack -C "$HOME/$1" .
+}
+
+pack_chat() {  # pack_chat conversation ; what Claude keeps about it
+  local f list=()
+  [[ $1 =~ ^[A-Za-z0-9-]{8,64}$ ]] && cd "$CLAUDE_DIR" 2>/dev/null || return 1
+  for f in projects/*/"$1.jsonl" projects/*/"$1" "file-history/$1" "tasks/$1"; do [[ -e $f ]] && list+=("$f"); done
+  (( ${#list[@]} )) || return 1
+  pack "${list[@]}"
+}
+
+waiting_place() {  # waiting_place folder|chat path -> REPLY ; the folder where a delivery waits
+  if [[ $1 == chat ]]; then REPLY=$CLAUDE_DIR; return 0; fi
+  safe_folder "$2" || return 1
+  REPLY=$HOME; [[ $2 == */* ]] && REPLY=$HOME/${2%/*}
+  return 0
+}
+
+unpack() {  # unpack folder|chat path ; standard input goes to a waiting place, whose name is the answer
+  local REPLY line at rc job
+  waiting_place "$1" "$2" && mkdir -p "$REPLY" 2>/dev/null || { flash_bad "That folder can't be made there."; return 1; }
+  find "$REPLY" -maxdepth 1 -type d -name '.olluter-move.*' -mmin +1440 -exec rm -rf -- {} + 2>/dev/null
+  at=$(mktemp -d "$REPLY/.olluter-move.XXXXXX" 2>/dev/null) || { flash_bad "Nothing can be written there."; return 1; }
+  while IFS= read -r line; do [[ $line == "$DATA_MARK" ]] && break; done
+  # in the background, so that a stop is noticed at once and leaves nothing behind
+  ( gzip -dc 2>/dev/null | tar -xpf - -C "$at" 2>/dev/null; rc=("${PIPESTATUS[@]}"); (( rc[0] == 0 && rc[1] == 0 )) ) <&0 &
+  job=$!
+  trap 'pkill -P "$job" 2>/dev/null; kill "$job" 2>/dev/null; wait "$job" 2>/dev/null; chmod -R u+rwX "$at" 2>/dev/null; rm -rf -- "$at"; exit 1' TERM HUP INT
+  wait "$job"; rc=$?
+  trap - TERM HUP INT
+  if [[ $line != "$DATA_MARK" ]] || (( rc )); then
+    chmod -R u+rwX "$at" 2>/dev/null; rm -rf -- "$at"; flash_bad "The files did not arrive complete (or the disk there is full)."; return 1
+  fi
+  echo "D waiting|${at##*/}"; flash_ok "Arrived."
+}
+
+set_aside() {  # set_aside path ; keeps what is about to be replaced
+  local to="$REPLACED/${1#"$HOME"/}"
+  ( umask 077; mkdir -p "${to%/*}" ) 2>/dev/null && mv -f -- "$1" "$to"
+}
+
+put_folder() {  # put_folder waiting-place folder
+  local at=$1 to="$HOME/$2" f kept=0 replaced=0 new=0
+  if [[ ! -e $to && ! -L $to ]]; then
+    mv -- "$at" "$to" && flash_ok "~/$2 is there now." || { flash_bad "~/$2 could not be put in place."; return 1; }
+    return 0
+  fi
+  [[ -d $to ]] || { flash_bad "~/$2 is not a folder there."; return 1; }
+  while IFS= read -r -d '' f; do
+    f=${f#"$at"/}
+    if [[ -e $to/$f || -L $to/$f ]]; then
+      if [[ -L $to/$f || -L $at/$f || -d $to/$f || ! $at/$f -nt $to/$f ]]; then
+        cmp -s -- "$at/$f" "$to/$f" || kept=$(( kept + 1 ))
+        continue
+      fi
+      set_aside "$to/$f" || { flash_bad "~/$2/$f could not be kept, so the copy stopped there."; return 1; }
+      replaced=$(( replaced + 1 ))
+    else new=$(( new + 1 )); fi
+    mkdir -p "$(dirname -- "$to/$f")" 2>/dev/null && mv -- "$at/$f" "$to/$f" || { flash_bad "~/$2/$f could not be written."; return 1; }
+  done < <(find "$at" \( -type f -o -type l \) -print0)
+  f="~/$2: $new new, $replaced updated"
+  (( kept )) && f+=", $kept newer there and kept"
+  (( replaced )) && f+=". Old files: ${REPLACED/#"$HOME"/\~}"
+  flash_ok "$f."
+}
+
+put_chat() {  # put_chat waiting-place conversation "home|folder it was in" ; Claude looks for it by folder
+  local at=$1 id=$2 REPLY f to dir
+  [[ $id =~ ^[A-Za-z0-9-]{8,64}$ ]] || return 1
+  if claude_open "$id"; then flash_warn "That conversation is open there already."; return 1; fi
+  map_folder "${3#*|}" "${3%%|*}" || REPLY=$HOME
+  dir=$(cd "$REPLY" 2>/dev/null && pwd -P) || dir=$HOME
+  dir=projects/${dir//[^A-Za-z0-9]/-}
+  for f in "$at"/projects/*/"$id.jsonl" "$at"/projects/*/"$id" "$at/file-history/$id" "$at/tasks/$id"; do
+    [[ -e $f ]] || continue
+    case $f in "$at"/projects/*) to="$CLAUDE_DIR/$dir/${f##*/}" ;; *) to="$CLAUDE_DIR/${f#"$at"/}" ;; esac
+    if [[ -e $to ]]; then set_aside "$to" || return 1; fi
+    ( umask 077; mkdir -p "${to%/*}" ) && mv -- "$f" "$to" || { flash_bad "The conversation could not be written."; return 1; }
+  done
+  flash_ok "The conversation is there now."
+}
+
+unpack_done() {  # unpack_done folder|chat path waiting-place "home|folder" [drop] ; put it in place, or throw it away
+  local REPLY at rc
+  waiting_place "$1" "$2" && [[ $3 =~ ^\.olluter-move\.[A-Za-z0-9]+$ && -d $REPLY/$3 ]] || { flash_bad "The files are not there anymore."; return 1; }
+  at=$REPLY/$3; REPLACED="$OLLUTER_STATE_DIR/replaced/$(date +%Y-%m-%d_%H%M%S)"
+  case ${5:-$1} in folder) put_folder "$at" "$2" ;; chat) put_chat "$at" "$2" "$4" ;; esac
+  rc=$?
+  [[ -d $at ]] && { chmod -R u+rwX "$at" 2>/dev/null; rm -rf -- "$at"; }
+  return $rc
+}
+
+claude_started() {  # claude_started session-id ; every conversation that was opened again must still be there after a few seconds
+  local end=$(( SECONDS + 20 )) good=0 p cmd panes
+  panes=$(tmux list-sessions -F '#{@olluter_id}|#{@olluter_resumed}' 2>/dev/null | sed -n "s/^$1|//p")
+  [[ -n $panes ]] || return 1
+  while (( SECONDS < end )); do
+    sleep 0.5; cmd=0
+    for p in $panes; do is_shell "$(tmux display-message -p -t "$p" '#{pane_current_command}' 2>/dev/null || echo sh)" && cmd=1; done
+    if (( cmd )); then good=0; else good=$(( good + 1 )); fi
+    (( good >= 6 )) && return 0
+  done
+  return 1
+}
+
 agent_ident() {  # REPLY = the identity of this computer's saved records
   local f="$OLLUTER_STATE_DIR/identity" t
   REPLY=""
@@ -3214,7 +3980,7 @@ agent_rows() {
     i=${ALL_AT[$slot]}; id=${S_REC[$i]}
     [[ -n $id ]] || id=$(session_id "${SESSIONS[$i]}")
     name=${SESSIONS[$i]//[[:cntrl:]]/ }; note=${S_NOTE[$i]//[[:cntrl:]]/ }
-    printf 'R %s\n' "${S_LIVE[$i]}$US${S_STATE[$i]}$US${S_CREATED[$i]}$US${S_LAST[$i]}$US${S_WINS[$i]}$US${S_ATT[$i]}$US$slot$US$id$US$name$US$note"
+    printf 'R %s\n' "${S_LIVE[$i]}$US${S_STATE[$i]}$US${S_CREATED[$i]}$US${S_LAST[$i]}$US${S_WINS[$i]}$US${S_ATT[$i]}$US$slot$US$id$US$name$US$note$US${S_CMD[$i]//[[:cntrl:]]/ }"
   done
 }
 
@@ -3243,6 +4009,15 @@ agent_target() {  # agent_target id ; the row that the question is about
   set_target
 }
 
+agent_check() {  # which of the servers in its list can this one reach?
+  local i
+  servers_load
+  for (( i = 1; i < SERVER_COUNT; i++ )); do
+    if server_ask "$i"; then echo "ok|${SV_NAME[$i]}"; else echo "bad|${SV_NAME[$i]}|$A_ERR"; fi
+  done
+  [[ -n $RUN_DIR ]] && rm -rf "$RUN_DIR"
+}
+
 agent_main() {
   local line k v verb="" key="" text="" note="" slot="" tmp="" id pair i REPLY
   trap - EXIT INT TERM WINCH
@@ -3252,7 +4027,8 @@ agent_main() {
   if [[ ${AGENT_ARGS[0]:-} == open ]]; then agent_open "${AGENT_ARGS[1]:-}" "${AGENT_ARGS[2]:-}"; return; fi
   while IFS= read -r line; do
     [[ -n $line ]] || { [[ $verb == import ]] && continue; break; }
-    if [[ $line == record && $verb == import ]]; then
+    if [[ $line == record && $verb == unpack ]]; then break; fi      # what follows is read by unpack
+    if [[ $line == record ]]; then
       state_init && tmp=$(mktemp "$OLLUTER_STATE_DIR/.import.XXXXXX") && cat >"$tmp"
       break
     fi
@@ -3267,6 +4043,25 @@ agent_main() {
   done
   now; agent_ident
   printf 'olluter-agent 1 %s %s %s\n' "$OLLUTER_VERSION" "$NOW" "$REPLY"
+  case $verb in        # these need no tmux
+    pack-folder) pack_folder "$key" "$tmp"; i=$?; [[ -n $tmp ]] && rm -f -- "$tmp"; return $i ;;
+    pack-chat) pack_chat "$key"; return ;;
+    unpack|unpack-done|unpack-drop)
+      if [[ $verb == unpack ]]; then unpack "$text" "$key"
+      elif [[ $verb == unpack-done ]]; then unpack_done "$text" "$key" "$note" "$slot"
+      else unpack_done "$text" "$key" "$note" "" drop; fi
+      printf 'F %s %s\nEND\n' "${FLASH_KIND:-ok}" "${FLASH_TEXT//[[:cntrl:]]/ }"; return 0 ;;
+    move-ready) if [[ -n $text ]] && ! safe_folder "$text"; then text=""; fi; move_ready "$text" "$note" "$key" | sed 's/^/D /'; echo END; return 0 ;;
+    folder-size) safe_folder "$text" && [[ -d $HOME/$text ]] && echo "D $(folder_size "$text")"; echo END; return 0 ;;
+    list-folder) safe_folder "$text" && folder_files "$text" | sed 's/^/L /'; echo END; return 0 ;;
+    chat-there) if claude_saved "$key"; then echo "F ok It is there."; else echo "F info Nothing was said yet."; fi; echo END; return 0 ;;
+    card|check)
+      { if [[ $verb == card ]]; then share_card; else agent_check; fi; } | sed 's/^/D /'; echo END; return 0 ;;
+    trust|forget)
+      if [[ $verb == trust ]]; then share_trust "$tmp" "$text" "${note:-0}"; rm -f -- "$tmp"
+      elif [[ $text =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && servers_forget "$text"; then flash_ok "Done."; else flash_bad "It could not be removed."; fi
+      printf 'F %s %s\nEND\n' "$FLASH_KIND" "${FLASH_TEXT//[[:cntrl:]]/ }"; return 0 ;;
+  esac
   if ! have_tmux; then printf 'F bad tmux is not installed there.\nEND\n'; return 0; fi
   id=$key
   case $verb in
@@ -3275,6 +4070,11 @@ agent_main() {
     sync)
       save_all_records 5
       ( cd "$OLLUTER_REC_DIR" 2>/dev/null && cksum -- *.rec 2>/dev/null ) | sed -n 's/^\([0-9]* [0-9]* .*\)\.rec$/C \1/p' ;;
+    move-info) echo "D home|$HOME"; agent_target "$key" && move_info | sed 's/^/D /' ;;
+    export)
+      agent_target "$key" && state_init && state_lock 10 && {
+        SAVE_SEEN=(); server_identity; save_session_record "$TARGET" || flash_bad "It could not be saved."
+        state_unlock; sed 's/^/L /' "$OLLUTER_REC_DIR/$(session_id "$TARGET").rec"; } ;;
     fetch)
       for i in $text; do
         [[ $i =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ && -f $OLLUTER_REC_DIR/$i.rec ]] || continue
@@ -3286,7 +4086,10 @@ agent_main() {
       load_sessions
       make_session "$slot" "${text//[.:]/-}" "$note"
       [[ $FLASH_KIND == ok ]] && id=$(session_id "${SESSIONS[$SELECTED]}") ;;
-    import) import_record "$tmp"; id=$IMPORT_ID ;;
+    import)
+      [[ $slot == resume ]] && RESUME_CLAUDE=1
+      import_record "$tmp" "$slot"; id=$IMPORT_ID
+      if [[ -n $id && $slot == resume ]] && ! claude_started "$id"; then flash_warn "The session is there, but Claude did not start in it."; fi ;;
     restore-all) load_sessions; restore_local_lost ;;
     renumber) load_sessions; renumber ;;
     slots)
@@ -3327,6 +4130,7 @@ main() {
   load_sessions
   schedule_save
   local ticks=0 save_ticks=0 slot try
+  for slot in "${!ROW_AT[@]}"; do (( S_SRV[${ROW_AT[$slot]}] == 0 )) && { SELECTED=${ROW_AT[$slot]}; break; }; done
   while true; do
     (( SERVER_COUNT > 1 )) && servers_tick
     (( NEED_DRAW )) && draw
@@ -3371,7 +4175,7 @@ main() {
             TYPED=${TYPED%?}
             [[ -n $TYPED && -n ${ROW_AT[10#$TYPED]:-} ]] && SELECTED=${ROW_AT[10#$TYPED]}
             continue ;;
-          ENTER|o|O|r|R|e|E|a|A|c|C)
+          ENTER|' '|o|O|r|R|e|E|a|A|c|C|m|M)
             if [[ -n $TYPED && -z ${ROW_AT[10#$TYPED]:-} ]]; then     # a slot without a session
               slot=$(( 10#$TYPED ))
               if filtered; then flash_info "Slot $slot is not in this view. Press f or Esc to see every session."
@@ -3379,7 +4183,12 @@ main() {
               fi
             elif (( VISIBLE )); then
               set_target
-              if [[ $KEY == ENTER ]]; then MODE=action; ACTION=0; else TYPED=""; action_key; fi
+              case $KEY in
+                ' ') MODE=action; ACTION=0 ;;
+                ENTER) TYPED=""; KEY=o; action_key ;;
+                m|M) TYPED=""; move_session ;;
+                *) TYPED=""; action_key ;;
+              esac
             fi ;;
           UP|k)   move_selection -1 ;;
           DOWN|j) move_selection 1 ;;
@@ -3388,7 +4197,10 @@ main() {
           v|V) cycle_view ;;
           /) MODE=search ;;
           n|N) TYPED=""; new_session ;;
-          m|M) begin_move ;;
+          SHIFT_UP|SHIFT_DOWN)
+            if [[ $KEY == SHIFT_UP ]]; then try=-1; else try=1; fi
+            begin_move; if [[ $MODE == move ]]; then move_step "$try"; end_move keep; fi ;;
+          p|P) begin_move ;;
           s|S)
             if (( VIEW < 0 )); then flash_info "These rows are just counted. Press v for one server, with its own numbers."
             elif server_down "$VIEW"; then flash_warn "${SV_NAME[$VIEW]} can't be reached right now."
@@ -3404,7 +4216,7 @@ main() {
         case "$KEY" in
           UP|k)   move_step -1 ;;
           DOWN|j) move_step 1 ;;
-          ENTER|m|M) end_move keep ;;
+          ENTER|p|P) end_move keep ;;
           ESC|q|Q) end_move undo ;;
         esac ;;
       action)

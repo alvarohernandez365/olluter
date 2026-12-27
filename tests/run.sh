@@ -7,7 +7,7 @@
 #   bash tests/run.sh menu       one part (core, restore, menu, screen, autosave, servers, lost)
 
 cd "$(dirname "$0")" || exit 1
-PARTS=("$@"); [ $# -gt 0 ] || PARTS=(core restore menu screen autosave servers lost)
+PARTS=("$@"); [ $# -gt 0 ] || PARTS=(core restore menu screen autosave servers lost share move)
 LOGS=$(mktemp -d) || exit 1
 trap 'rm -rf "$LOGS"' EXIT
 PIDS=()

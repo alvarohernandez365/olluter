@@ -22,8 +22,13 @@ h=$HOSTS/${1#*@}; shift
 [ -e "$h/down" ] && { echo "ssh: connect to host: No route to host" >&2; exit 255; }
 [ -e "$h/denied" ] && { echo "me@one: Permission denied (publickey)." >&2; exit 255; }
 export HOME=$h/home XDG_STATE_HOME=$h/state XDG_CONFIG_HOME=$h/home/.config TMUX_TMPDIR=$h/tmux
+[ -e "$h/noclaude" ] && export OLLUTER_CLAUDE=no-claude-here
 echo "Welcome to this server. END"
 exec sh -c "$*"
 EOS
 chmod +x "$SB_HOME/bin/ssh"
 
+
+# "me@home" is the computer the tests run on, so that the others can reach it
+mkdir -p "$HOSTS/home"
+ln -s "$SB_HOME" "$HOSTS/home/home"; ln -s "$SB_TMUX" "$HOSTS/home/tmux"; ln -s "$XDG_STATE_HOME" "$HOSTS/home/state"

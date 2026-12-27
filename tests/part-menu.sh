@@ -6,13 +6,13 @@ fresh_state states
 menu_test "states, counts, filters and empty views" <<'PY'
 session('alpha', 1, note='the web shop'); session('beta', 2); session('gamma', 3)
 save(); tmux('kill-session', '-t', '=gamma:'); save()
-m = Menu().see('[All 3]', 'Active 2', 'Not active 0', 'Archived 1')
+m = Menu().see('[All 3]', 'Active 2', 'Quiet 0', 'Archived 1')
 assert '● Active' in m.row('alpha') and '▪ Archived' in m.row('gamma'), m.screen()
 m.key('f').see('[Active 2]'); assert m.row('beta') and not m.row('gamma')
-m.key('f').see('[Not active 0]', 'No sessions match this view')
+m.key('f').see('[Quiet 0]', 'No sessions match this view')
 m.key('f').see('[Archived 1]'); assert m.row('gamma') and not m.row('alpha')
 m.key('f').see('[All 3]').quit()
-m = Menu(env={'OLLUTER_ACTIVE_MINUTES': '0'}).see('Active 0', 'Not active 2'); assert '○ Not active' in m.row('alpha'); m.quit()
+m = Menu(env={'OLLUTER_ACTIVE_MINUTES': '0'}).see('Active 0', 'Quiet 2'); assert '○ Quiet' in m.row('alpha'); m.quit()
 PY
 
 menu_test "search finds names and notes literally, and actions hit the row that is shown" <<'PY'
@@ -25,7 +25,7 @@ m.key('CTRL-U', '*[x]? "q" \'s'); m.wait('the odd name', lambda s: m.row(odd) an
 m.key('CTRL-U', '.*a').see('No sessions match this search')
 m.key('ESC').see('Search cleared', 'alpha')
 m.key('/', 'beta', 'ENTER').chosen('beta')
-m.key('2', 'ENTER').see('What do you want to do with beta?').key('b')
+m.key('2', ' ').see('What do you want to do with beta?').key('b')
 m.key('1').gone('What do you').key('ENTER').see('not in this view')
 m.key('c').see('Close "beta"?').key('y').see('Closed beta')
 assert running('alpha') and running(odd) and not running('beta')
@@ -113,9 +113,9 @@ m.key('r').see('Rename "first"').key('CTRL-U', 'a.b#h', 'ENTER').see('Renamed to
 m.key('6').chosen('third').key('e').see('Note for "third"').key('saved note', 'ENTER').see('Note saved', 'saved note')
 assert 'note=saved note\n' in records('third')[0]
 m.key('s').see('Renumbered: 1 to 3'); assert 'slot=3\n' in records('third')[0]
-m.key('m').see('Moving "third"').key('UP').see('now in slot 2'); assert slots()['second'] == '3'
+m.key('p').see('Moving "third"').key('UP').see('now in slot 2'); assert slots()['second'] == '3'
 m.key('ESC').see('back as it was'); assert slots()['second'] == '2' and 'slot=3\n' in records('third')[0]
-m.key('1').chosen('a-b#h').key('m').see('Moving').key('DOWN').see('now in slot 2').key('ENTER').see('to slot 2')
+m.key('1').chosen('a-b#h').key('p').see('Moving').key('DOWN').see('now in slot 2').key('ENTER').see('to slot 2')
 assert slots() == {'a-b#h': '2', 'second': '1'}
 m.key('n').see('New session').key('third', 'ENTER').see('is a saved session').chosen('third'); assert not running('third')
 m.key('n').see('New session').key('fourth', 'ENTER').see('Add a note').key('hello', 'ENTER').see('What do you want to do with fourth?', 'hello')
@@ -130,4 +130,18 @@ m.key('o'); until('attached', lambda: '1' in tmux('display-message', '-p', '-t',
 tmux('detach-client', '-s', '=second'); m.see('Back from second').chosen('second'); m.quit()
 PY
 
+fresh_state keys
+menu_test "Enter opens, Shift and an arrow change the order, rows say what is running" <<'PY'
+session('aa', 1, 'sleep 700'); session('bb', 2); tmux('new-window', '-d', '-t', '=bb:')
+m = Menu().see('aa', 'bb'); m.wait('program', lambda s: 'sleep' in m.row('aa') and 'x2' in m.row('bb'))
+assert 'Move to server' not in m.screen()                       # there is only one computer
+m.chosen('aa').key('SHIFT_DOWN').wait('swapped', lambda s: ' 2  aa' in m.row('aa') and ' 1  bb' in m.row('bb')).see('Moved aa to slot 2')
+m.key('SHIFT_UP').wait('back', lambda s: ' 1  aa' in m.row('aa')).key('m').see('no other server yet')
+m.key('ENTER'); until('attached', lambda: tmux('list-clients')[1]); tmux('detach-client', '-s', '=aa'); m.see('Back from aa').quit()
+PY
+fresh_state tall
+menu_test "the details are complete for a session in a tall terminal" <<'PY'
+tmux('new-session', '-d', '-x', '100', '-y', '70', '-s', 'tall', '-c', '/tmp', 'seq 1 65; echo the end; exec sleep 700')
+Menu().see('Windows', 'Folder   /tmp', 'Running  sleep', 'the end').quit()
+PY
 echo "PART OK: $PASS tests"
