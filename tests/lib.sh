@@ -11,6 +11,12 @@ PASS=0
 fail() { echo "FAIL: $1"; exit 1; }
 ok()   { PASS=$((PASS + 1)); echo "ok $PASS - $1"; }
 
+# names and notes with accents need a UTF-8 locale, in the tests as in real use
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]*) ;; *) export LC_ALL=C.UTF-8 ;; esac
+need() {  # need <program> <what to install>: say clearly what is missing
+  command -v "$1" >/dev/null 2>&1 || fail "these tests need $1 (install $2)"
+}
+[ "$(id -u)" != 0 ] || fail "run the tests as a normal user, not as root (root may do everything, so the permission tests would prove nothing)"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required for the menu tests"
 command -v tmux >/dev/null 2>&1 || fail "tmux not found (looked for \$HOME/tmuxkit/tmux and PATH) — tests need real tmux, not a stub"
 TMUX_BIN=$(command -v tmux)

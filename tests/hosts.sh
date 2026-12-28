@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Pretend servers for part-servers.sh and part-lost.sh. Sourced after lib.sh.
 export HOSTS=$SANDBOX/hosts
+need ssh-keygen openssh-client
 stop_hosts() {
   local h
   for h in one two evil; do TMUX_TMPDIR=$HOSTS/$h/tmux tmux kill-server >/dev/null 2>&1; done

@@ -39,7 +39,7 @@ m.key('2', 'e').see('Note for "web"', 'the shop')
 odd = '''it's "$(touch /tmp/olluter-no)" `id` \\n %s; # ñ'''
 m.key('CTRL-U', odd, 'ENTER').see('Note saved'); assert opt('one', 'web', '@olluter_note') == odd, opt('one', 'web', '@olluter_note')
 assert not os.path.exists('/tmp/olluter-no')
-m.key('r').see('Rename "web"').key('CTRL-U', "sh'op $x", 'ENTER').see('Renamed to'); assert "sh'op $x" in names('one')
+m.key('r').see('Rename "web"').key('CTRL-U', "sh'op $x", 'ENTER').see('Renamed to'); assert "sh'op -x" in names('one')   # "$" becomes "-"
 m.key('r').see('Rename').key('CTRL-U', 'jobs', 'ENTER').see('already exists')
 m.key('r').see('Rename').key('CTRL-U', 'local', 'ENTER').see('Renamed to local')       # another server may use the same name
 m.key('r').see('Rename').key('CTRL-U', 'web', 'ENTER').see('Renamed to web')

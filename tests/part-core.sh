@@ -18,6 +18,11 @@ ok "--save with no server is quiet, exits 0, does not start tmux"
 
 # 3. save a running session, with nasty names -----------------------------
 NASTY='sp ace "q" $dollar ünï'
+# Some tmux versions (3.4, the one in Ubuntu 24.04) store "$" in a name in
+# another form. There the awkward name goes without it.
+tmux new-session -d -s 'pr$obe' 2>/dev/null
+tmux has-session -t '=pr$obe' 2>/dev/null || NASTY='sp ace "q" %percent ünï'
+tmux kill-server 2>/dev/null
 tmux new-session -d -s "$NASTY" -c /tmp || fail "could not create private session"
 # the test config (-f, see above) pins HOME for every pane from the first on
 tmux new-session -d -s plain || fail "could not create second session"
@@ -234,7 +239,11 @@ out=$("$OLLUTER" --restore 2>&1); rc=$?
 tmux has-session -t "=$WEIRD" 2>/dev/null || fail "weird-named session not restored"
 NOTE_BACK=$(tmux list-sessions -F '#{session_name}|#{@olluter_note}' \
   | awk -F'|' -v n="$WEIRD" '$1 == n { print substr($0, length(n) + 2); exit }')
+# tmux 3.4 itself shows "$x" in a value as "\$x"; olluter reads it back plain
+[ "$(tmux set-option -sq @probe '$x' \; show-options -sqv @probe)" = '$x' ] || NOTE_BACK=$(printf '%s' "$NOTE_BACK" | sed 's/\\\$x/$x/')
 [ "$NOTE_BACK" = "$NOTE" ] || fail "note did not survive the round-trip (got: $NOTE_BACK)"
+"$OLLUTER" --save
+grep -Fxq "note=$(printf '%s' "$NOTE" | sed 's/\\/\\\\/g')" "$(rec_for "$WEIRD")" || fail "the saved note changed after a restore: $(grep '^note=' "$(rec_for "$WEIRD")")"
 ok "names/notes with quotes, backticks, \$, ;, # and non-ASCII survive save/restore"
 
 # 14. --restore with no records at all --------------------------------------

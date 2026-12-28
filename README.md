@@ -111,7 +111,7 @@ bash install.sh            # or: bash install.sh --user
 olluter --version
 ```
 
-You should see `olluter 3.0.0`.
+You should see `olluter 3.0.1`.
 
 If you see **"command not found"**, close the terminal, open a new one, and try again. (When you install with `--user`, the installer adds olluter to your settings, and a new terminal picks that up.)
 
@@ -182,7 +182,7 @@ The note is saved inside tmux with the session, so it's still there after you qu
 
 ### Rename a session
 
-Highlight it and press **r** (*rename*). The current name is shown; change it and press **Enter** (**Esc** cancels). The session keeps its slot number and its note, and everything running inside it keeps running. Names can't contain `.` or `:` (olluter swaps them for `-`).
+Highlight it and press **r** (*rename*). The current name is shown; change it and press **Enter** (**Esc** cancels). The session keeps its slot number and its note, and everything running inside it keeps running. Names can't contain `.`, `:`, `$` or `\` (olluter swaps them for `-`).
 
 ### Archive a session (put it away, keep it)
 
@@ -442,7 +442,13 @@ The list refreshes by itself every few seconds.
 
 ## 8. Update or uninstall
 
-**Update:** run the install command from step 3 again. It replaces the old version.
+**Update:** run the install command from step 3 again. It replaces the old version. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
+**One fixed version:** the install command always gets the newest olluter. To get a particular version instead, for example to have the same one on every server, name it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alvarohernandez365/olluter/main/install.sh | OLLUTER_TAG=v3.0.1 bash
+```
 
 **Uninstall:**
 
@@ -466,6 +472,9 @@ Run `olluter --install-tmux`, or install tmux by hand using the table in [What y
 
 **I closed a session but it's still in the list**
 Look at the message under the list. If olluter couldn't close it, it says so and shows tmux's own reason. A session can also come back if another program restarts it automatically (some servers do this for important services).
+
+**A session name with `$` or `\` in it looks different**
+olluter turns `.`, `:`, `$` and `\` in a name you type into `-`, because tmux changes or refuses them. A session made *outside* olluter with `$` or `\` in its name is a different story on some tmux versions (3.4, the one in Ubuntu 24.04): tmux stores the name in another form, it shows up with extra `\`, and olluter can't open or change it. Give it a plain name once, from a terminal: `tmux ls -F '#{session_id} #{session_name}'` shows its id (like `$3`), and `tmux rename-session -t '$3' newname` renames it. After that it behaves like any other.
 
 **Weird symbols instead of lines and arrows**
 Your terminal isn't set to UTF-8. olluter normally notices this and switches to plain `+ - |` characters. If it doesn't, run `export LANG=C.UTF-8` before `olluter`.
@@ -511,4 +520,4 @@ Settings, for example `OLLUTER_REFRESH=10 olluter`:
 | `OLLUTER_CLAUDE=claude` | how Claude Code is called on this computer |
 | `NO_COLOR=1` | no colors |
 
-To check a change, run `make check` (it needs tmux and python3, and never touches your own sessions).
+To check a change, run `make check` as a normal user (it needs tmux, python3 and ssh-keygen, and never touches your own sessions). GitHub runs the same checks on every change, on Ubuntu 22.04 and 24.04. olluter is free to use and change under the [MIT license](LICENSE).

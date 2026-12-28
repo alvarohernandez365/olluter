@@ -10,10 +10,14 @@
 #   --yes    don't ask before installing tmux
 #
 # If the 'olluter' file isn't next to this script, it is downloaded from
-# OLLUTER_URL (default: the GitHub repository).
+# OLLUTER_URL (default: the newest version in the GitHub repository).
+# To get one fixed version instead, set OLLUTER_TAG, for example:
+#   curl -fsSL <raw-url>/install.sh | OLLUTER_TAG=v3.0.1 bash
 set -e
 
-OLLUTER_URL="${OLLUTER_URL:-https://raw.githubusercontent.com/alvarohernandez365/olluter/main/olluter}"
+OLLUTER_TAG="${OLLUTER_TAG:-main}"
+case "$OLLUTER_TAG" in *[!A-Za-z0-9._-]*|"") echo "OLLUTER_TAG looks wrong: $OLLUTER_TAG"; exit 2 ;; esac
+OLLUTER_URL="${OLLUTER_URL:-https://raw.githubusercontent.com/alvarohernandez365/olluter/$OLLUTER_TAG/olluter}"
 
 USER_ONLY=0; YES=0
 for arg in "$@"; do

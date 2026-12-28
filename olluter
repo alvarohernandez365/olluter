@@ -14,7 +14,7 @@
 # then what to do with it. Inside a session press Ctrl-b then d to come back.
 # Ctrl-x leaves olluter.
 
-OLLUTER_VERSION="3.0.0"
+OLLUTER_VERSION="3.0.1"
 REFRESH_SECONDS="${OLLUTER_REFRESH:-3}"
 FIRST_SLOT="${OLLUTER_FIRST_SLOT:-1}"     # set to 0 to number sessions from 0
 [[ $FIRST_SLOT =~ ^[0-9]+$ ]] || FIRST_SLOT=1
@@ -334,6 +334,31 @@ tmux_arg() {  # tmux_arg text -> REPLY ; tmux reads a final ";" as "next command
   return 0
 }
 
+# tmux 3.4 (the one in Ubuntu 24.04) hands a "$word" in a value back as
+# "\$word". Asked once, as soon as a server runs: TMUX_DOLLAR is 1 when this
+# tmux does that, and notes are then read back the way they were typed.
+TMUX_DOLLAR=""
+tmux_dollar() {
+  [[ -n $TMUX_DOLLAR ]] && return 0
+  local out
+  out=$(tmux set-option -sq @olluter_probe '$x' \; show-options -sqv @olluter_probe \; set-option -squ @olluter_probe 2>/dev/null) || return 0
+  case $out in '\$x') TMUX_DOLLAR=1 ;; '$x') TMUX_DOLLAR=0 ;; esac
+  return 0
+}
+plain_dollar() {  # plain_dollar text -> REPLY ; takes that added "\" away again
+  REPLY=$1
+  [[ $REPLY == *'\$'[A-Za-z_{]* ]] || return 0
+  tmux_dollar
+  [[ $TMUX_DOLLAR == 1 ]] || return 0
+  local rest=$REPLY out="" part
+  while [[ $rest == *'\$'* ]]; do
+    part=${rest%%'\$'*}; out+=$part; rest=${rest#"$part"}; rest=${rest#'\$'}
+    if [[ $rest == [A-Za-z_{]* ]]; then out+='$'; else out+='\$'; fi
+  done
+  REPLY=$out$rest
+  return 0
+}
+
 # Sessions are always addressed as "=name:".  The "=" asks for an exact match,
 # and the final ":" keeps a name that ends in ";" from being cut short.
 
@@ -360,6 +385,10 @@ set_opt() {  # session key value   (an empty value removes the option)
 }
 get_opt() {  # session key
   tmux show-options -qv -t "=$1:" "$2" 2>/dev/null || tmux show-options -qv -t "=$1" "$2" 2>/dev/null
+}
+get_note() {  # session -> its note, as it was typed
+  local REPLY
+  plain_dollar "$(get_opt "$1" @olluter_note)"; printf '%s' "$REPLY"
 }
 save_slot() { set_opt "$1" @olluter_slot "$2"; }
 
@@ -488,7 +517,7 @@ load_local_rows() {  # the sessions and records of this computer
     kind=${line%%|*}; rest=${line#*|}
     case $kind in
       1) pid=${rest%%|*}; sock=${rest#*|} ;;
-      2) n=${rest%%|*}; notes[${n#\$}]=${rest#*|} ;;
+      2) n=${rest%%|*}; plain_dollar "${rest#*|}"; notes[${n#\$}]=$REPLY ;;
       3) n=${rest%%|*}; n=${n#\$}; rest=${rest#*|}
          [[ $rest =~ ^[0-9]+$ ]] && (( rest > ${acts[$n]:-0} )) && acts[$n]=$rest ;;
       4) created=${rest%%|*}; rest=${rest#*|}; sid=${rest%%|*}; rest=${rest#*|}
@@ -1296,7 +1325,7 @@ session_body() {  # session_body name id -> the whole record body on stdout
   printf 'format=1\n'
   rec_line id "$id"
   rec_line name "$name"
-  rec_line note "$(get_opt "$name" @olluter_note)"
+  rec_line note "$(get_note "$name")"
   rec_line slot "$(get_opt "$name" @olluter_slot)"
   rec_line created "$T_CREATED"
   rec_line home "$HOME"
@@ -3130,7 +3159,7 @@ record_result() {  # record_result code "message when saved"
 
 edit_note() {
   local name=$TARGET cur
-  if (( TARGET_LIVE && TARGET_SRV == 0 )); then cur=$(get_opt "$name" @olluter_note); else cur=${S_NOTE[$SELECTED]}; fi
+  if (( TARGET_LIVE && TARGET_SRV == 0 )); then cur=$(get_note "$name"); else cur=${S_NOTE[$SELECTED]}; fi
   if ! ask "Note for \"$name\"" "Enter = save     Esc = cancel     erase everything to remove the note" "$cur"; then
     flash_info "Cancelled. The note was not changed."; return
   fi
@@ -3153,7 +3182,7 @@ rename_row() {  # a running session in tmux, a saved one in its record
   if ! ask "Rename \"$old\"" "Type the new name.     Enter = save     Esc = cancel" "$old"; then
     flash_info "Cancelled. The name was not changed."; return
   fi
-  new=${ANSWER//[.:]/-}            # tmux doesn't allow . or : in names
+  new=${ANSWER//[.:\$\\]/-}            # tmux doesn't allow . or : in names, and some versions change $ and \\
   if [[ -z $new || $new == "$old" ]]; then flash_info "The name stays \"$old\"."; return; fi
   if (( TARGET_SRV > 0 )); then remote_act "$TARGET_SRV" rename "$TARGET_ID" "$new"; else set_name "$new"; fi
 }
@@ -3190,7 +3219,7 @@ new_session() {  # optional $1 = slot to put it in
   if ! ask "New session$on${want_slot:+ in slot $want_slot}" "Give it a name, or press Enter and olluter picks one.     Esc = cancel" ""; then
     flash_info "Cancelled. No session was created."; return
   fi
-  name=${ANSWER//[.:]/-}
+  name=${ANSWER//[.:\$\\]/-}
   if [[ -n $name ]]; then
     for i in "${!SESSIONS[@]}"; do
       [[ ${SESSIONS[$i]} == "$name" && ${S_SRV[$i]} == "$PICK" ]] || continue
@@ -4084,7 +4113,7 @@ agent_main() {
     new)
       [[ $slot =~ ^[0-9]{1,4}$ ]] || slot=""
       load_sessions
-      make_session "$slot" "${text//[.:]/-}" "$note"
+      make_session "$slot" "${text//[.:\$\\]/-}" "$note"
       [[ $FLASH_KIND == ok ]] && id=$(session_id "${SESSIONS[$SELECTED]}") ;;
     import)
       [[ $slot == resume ]] && RESUME_CLAUDE=1
@@ -4105,7 +4134,7 @@ agent_main() {
       if agent_target "$key"; then
         case $verb in
           note) set_note "$text" ;;
-          rename) set_name "${text//[.:]/-}" ;;
+          rename) set_name "${text//[.:\$\\]/-}" ;;
           archive|close)
             if (( TARGET_LIVE )); then "${verb}_session"; else flash_warn "\"$TARGET\" isn't running anymore."; fi ;;
           remove) if (( TARGET_LIVE )); then flash_warn "\"$TARGET\" is running again, so its record was kept."; else remove_saved_record; fi ;;

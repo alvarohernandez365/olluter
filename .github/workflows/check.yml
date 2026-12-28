@@ -1,0 +1,26 @@
+# Runs the olluter checks (make check) on every change, on two Ubuntu
+# versions with different tmux versions.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install what the tests need
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq tmux python3 openssh-client
+      - name: Show versions
+        run: tmux -V && bash --version | head -1 && python3 --version
+      - name: make check
+        run: make check
