@@ -18,7 +18,7 @@ need() {  # need <program> <what to install>: say clearly what is missing
 }
 [ "$(id -u)" != 0 ] || fail "run the tests as a normal user, not as root (root may do everything, so the permission tests would prove nothing)"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required for the menu tests"
-need pgrep procps
+command -v pgrep >/dev/null 2>&1 || pgrep() { return 1; }     # without it, nothing is waited for
 command -v tmux >/dev/null 2>&1 || fail "tmux not found (looked for \$HOME/tmuxkit/tmux and PATH) — tests need real tmux, not a stub"
 TMUX_BIN=$(command -v tmux)
 
@@ -124,7 +124,14 @@ printf '#!/bin/sh\necho Linger=yes\n' > "$SB_HOME/bin/loginctl"
 chmod +x "$SB_HOME/bin/systemctl" "$SB_HOME/bin/crontab" "$SB_HOME/bin/loginctl"
 
 # more helpers ----------------------------------------------------------
-no_olluter() { ! pgrep -u "$(id -u)" -f "$OLLUTER" >/dev/null 2>&1; }
+no_olluter() {  # no olluter of this part is running (other parts run at the same time, with their own folders)
+  local p
+  for p in $(pgrep -u "$(id -u)" -f "$OLLUTER" 2>/dev/null); do
+    [ -r "/proc/$p/environ" ] || continue          # where this can't be read, nothing is waited for
+    tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF "TMUX_TMPDIR=$SB_TMUX" && return 1
+  done
+  return 0
+}
 fresh_state() {  # fresh_state <name>: stop our server, use an empty state folder
   # A menu that just closed may still be saving in the background. Let it finish:
   # otherwise it looks at the next test's sessions with the last test's notes.
