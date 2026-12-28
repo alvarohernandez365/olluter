@@ -24,6 +24,7 @@ h=$HOSTS/${1#*@}; shift
 [ -e "$h/denied" ] && { echo "me@one: Permission denied (publickey)." >&2; exit 255; }
 export HOME=$h/home XDG_STATE_HOME=$h/state XDG_CONFIG_HOME=$h/home/.config TMUX_TMPDIR=$h/tmux
 [ -e "$h/noclaude" ] && export OLLUTER_CLAUDE=no-claude-here
+unset OLLUTER_FAKE_STATS; [ -e "$h/stats" ] && export OLLUTER_FAKE_STATS="$(cat "$h/stats")"   # how busy it says it is
 echo "Welcome to this server. END"
 exec sh -c "$*"
 EOS

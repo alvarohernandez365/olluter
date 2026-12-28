@@ -128,4 +128,29 @@ until('tidy', lambda: not leftovers()); assert same() and names('one') == [] and
 open(hpath('home', 'home/projects/solid/big'), 'w').write('small'); m.key('m').see('to which').key('1').see('go along').key('2').see('No, go back').key('y').see('Moved solid to one')
 assert names('one') == ['solid'] and not running('solid') and read('one', 'projects/solid/big') == 'small'; m.quit()
 PY
+
+menu_test "what stays behind is marked as moved, and never starts a second time by accident" <<'PY'
+from moves import *
+for h in ('one', 'two'):
+    for n in names(h): htmux(h, 'kill-session', '-t', '=%s:' % n)
+session('twin', 8, note='only one of me')
+m = Menu().see('twin'); find(m, 'twin').key('m').see('to which server?').key('2').see('Should a project folder go along?').key('1')
+m.see('marked as moved').key('y').see('Moved twin to two')
+assert names('two') == ['twin'] and not running('twin')
+rec, = records('twin'); assert '\nstatus=archived\n' in rec and '\nmoved_to=two\n' in rec, rec
+# a restart, or "bring everything back", leaves it alone
+assert cli('--restore')[0] == 0 and not running('twin')
+m.key('g'); assert not running('twin')
+# in the list it says where it went, and Enter asks first; the safe answer is no
+m.key('f', 'f', 'f').see('[Archived'); m.key('/', 'CTRL-U', 'twin', 'ENTER').chosen('twin').see('Moved to two')
+assert re.search(r'twin .*Moved', m.row('twin')), m.row('twin')
+m.key('ENTER').see('"twin" moved to two. Bring it back on home as well?', 'It would then run in two places', 'Yes, bring it back')
+m.key('ENTER').see('Nothing was changed'); assert not running('twin')
+# a clear yes does it, and then it is an ordinary session again
+m.key('ENTER').see('Bring it back on home as well?').key('y').see('Restored twin'); assert running('twin')
+save(); assert all('moved_to=' not in r for r in records('twin')), records('twin')
+m.quit()
+# a record that only claims to have moved, while it still runs, is an ordinary running session
+tmux('kill-session', '-t', '=twin:')
+PY
 echo "PART OK: $PASS tests"

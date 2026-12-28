@@ -111,4 +111,35 @@ assert time.time() - t < 8, 'slow: %.1f s' % (time.time() - t)
 m.quit(); flag('one', 'slow', False)
 PY
 
+menu_test "how busy every server is, the one with the most room, and a live view of a session there" <<'PY'
+from hosts import *
+for h in ('one', 'two'):
+    for f in ('slow', 'down', 'denied'): flag(h, f, False)
+    for n in names(h): htmux(h, 'kill-session', '-t', '=%s:' % n)
+open(hpath('one', 'stats'), 'w').write('0.80|8|4000000|16000000|50|100|47')
+open(hpath('two', 'stats'), 'w').write('7.20|8|15000000|16000000|95|100|88')
+hsession('one', 'ticker', 1, 'echo first words; exec sh')
+m = Menu(env={'OLLUTER_FAKE_STATS': '4.00|8|8000000|16000000|10|100|'}).see('ticker', 'i Servers', 'w Live view')
+m.key('i').see('- servers', 'Sessions', 'Temp', 'most room')
+rows = {l.split()[0]: l for l in m.screen().split('\n') if l.split() and l.split()[0] in ('home', 'one', 'two')}
+assert re.search(r'home +\d+ +50% +50% +10% +- *$', rows['home']), rows
+assert re.search(r'one +1 +10% +25% +50% +47°C +✓ most room', rows['one']), rows
+assert re.search(r'two +0 +90% +93% +95% +88°C *$', rows['two']), rows
+m.key('x').see('Details'); find = lambda name: m.key('/', 'CTRL-U', name, 'ENTER').chosen(name)
+find('ticker'); m.see('Server   one', 'Load 10%  Memory 25%  Disk 50%  47°C', 'first words')
+# a new session: every server says how busy it is, and the highlight starts on the one with the most room
+m.key('ESC').see('Search cleared').key('n').see('Where should the new session run?', 'one has the most room.', 'home (50% busy)', 'one (25% busy)', 'two (93% busy)')
+m.key('ENTER').see('New session on one').key('ESC').see('No session was created')
+# the live view follows the screen there without a key being pressed
+find('ticker'); m.key('w').see('Live view is on', 'Live view   (w turns it off)', 'first words')
+assert 'Windows' not in m.screen().split('Live view   (w')[1]
+htmux('one', 'send-keys', '-t', '=ticker:', 'echo second" "words', 'Enter'); m.see('second words')
+m.key('w').see('Live view is off', 'Folder')
+# what a server says about itself is never trusted: nonsense is simply not shown
+open(hpath('two', 'stats'), 'w').write('$(touch /tmp/olluter-no2)|x|999999999999999999999|1|;|`id`|-5')
+open(hpath('one', 'stats'), 'w').write('0.10|4|1|0|7|3|900')
+m.key('i').wait('nonsense left out', lambda s: re.search(r'two +0 +not known', s) and re.search(r'one +1 +2% +- +- +- ', s))
+assert not os.path.exists('/tmp/olluter-no2'); m.key('x').quit()
+PY
+
 echo "PART OK: $PASS tests"

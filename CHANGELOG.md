@@ -3,6 +3,23 @@
 The newest version is at the top. To install one particular version, see
 "Update or uninstall" in the [README](README.md).
 
+## 3.1.0 (December 28, 2026)
+
+- **New: how busy every server is.** Press **i** for load, memory, disk and
+  temperature of every server, and which one has the most room. The same
+  numbers show in the details, and wherever you choose a server (a new
+  session, a move) each choice says how busy it is and the highlight starts
+  on the one with the most room.
+- **New: live view.** Press **w** and the right side follows the screen of
+  the highlighted session every second, without opening it, also on another
+  server. **w** turns it off again. `OLLUTER_WATCH=1` starts with it on.
+- **Changed: a move leaves no second session behind.** What stays on the old
+  server is marked "Moved" and says where it went. A restart, **g** and
+  `olluter --restore` never start it, and opening it asks first, because it
+  would then run in two places.
+- Servers need olluter 3.1 too for their numbers and the "Moved" mark:
+  `olluter --server update`. Older ones keep working as before.
+
 ## 3.0.1 (December 28, 2026)
 
 A tidy-up release. Nothing looks different in the menu.

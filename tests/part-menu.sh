@@ -144,4 +144,18 @@ menu_test "the details are complete for a session in a tall terminal" <<'PY'
 tmux('new-session', '-d', '-x', '100', '-y', '70', '-s', 'tall', '-c', '/tmp', 'seq 1 65; echo the end; exec sleep 700')
 Menu().see('Windows', 'Folder   /tmp', 'Running  sleep', 'the end').quit()
 PY
+
+menu_test "the live view follows a session without opening it, and w turns it off again" <<'PY'
+for n in tmux('list-sessions', '-F', '#{session_name}')[1].split('\n'):
+    if n: tmux('kill-session', '-t', '=%s:' % n)
+session('show', 1, 'echo line one; exec sh', note='a note that the live view leaves out')
+m = Menu(env={'OLLUTER_FAKE_STATS': '1.00|4|2000000|8000000|30|100|51'}).see('show', 'line one', 'Windows', 'Computer Load 25%  Memory 25%  Disk 30%  51°C')
+m.key('w').see('Live view is on', 'Live view   (w turns it off)', 'w Live view off')
+tmux('send-keys', '-t', '=show:', 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do echo row-$i-; done', 'Enter')
+m.see('row-30-', 'row-12-'); assert 'a note that' not in m.screen().split('Details')[1] and 'Windows' not in m.screen(), m.screen()
+m.key('w').see('Live view is off', 'Windows', 'a note that the live view leaves out')
+m.key('i').see('- servers', 'Temp'); assert re.search(r'\S+ +1 +25% +25% +30% +51°C', m.screen()), m.screen()
+m.key('x').see('Details').quit()
+Menu(env={'OLLUTER_WATCH': '1'}).see('Live view   (w turns it off)').quit()
+PY
 echo "PART OK: $PASS tests"

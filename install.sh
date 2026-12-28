@@ -12,7 +12,7 @@
 # If the 'olluter' file isn't next to this script, it is downloaded from
 # OLLUTER_URL (default: the newest version in the GitHub repository).
 # To get one fixed version instead, set OLLUTER_TAG, for example:
-#   curl -fsSL <raw-url>/install.sh | OLLUTER_TAG=v3.0.1 bash
+#   curl -fsSL <raw-url>/install.sh | OLLUTER_TAG=v3.1.0 bash
 set -e
 
 OLLUTER_TAG="${OLLUTER_TAG:-main}"

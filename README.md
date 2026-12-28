@@ -111,7 +111,7 @@ bash install.sh            # or: bash install.sh --user
 olluter --version
 ```
 
-You should see `olluter 3.0.1`.
+You should see `olluter 3.1.0`.
 
 If you see **"command not found"**, close the terminal, open a new one, and try again. (When you install with `--user`, the installer adds olluter to your settings, and a new terminal picks that up.)
 
@@ -179,6 +179,12 @@ A note is a short reminder that stays with the session, for example *"Customer d
 Notes can be added at any time, even long after the session started. A **✎** next to a session in the list means it has a note. A note is one paragraph (up to about 400 characters); long notes wrap in the panel.
 
 The note is saved inside tmux with the session, so it's still there after you quit olluter and open it again. olluter also keeps a copy in its saved records, so the note survives even a restart (see [saving and restoring](#if-the-computer-restarts-saving-and-restoring)).
+
+### Watch a session without opening it
+
+The details on the right always show the last lines of the highlighted session's screen. For more, press **w** (*watch*): the whole right side becomes a **live view** of that session and follows it every second, while you stay in the list. Move the highlight and it follows another session. Press **w** again to turn it off.
+
+It works for sessions on other servers too. There it asks that server once a second, so on a slow connection you may prefer to leave it off. To start olluter with the live view on, set `OLLUTER_WATCH=1`.
 
 ### Rename a session
 
@@ -317,9 +323,30 @@ olluter --server add cube you@192.168.1.20
 
 - **m** moves a session to another server (see below).
 - With all servers on screen, the rows are simply counted from top to bottom, so those numbers can shift. Press **v** to see one server at a time, with its own fixed numbers and free slots, and **v** again until you're back at all of them.
-- **n** asks on which server the new session should run.
+- **n** asks on which server the new session should run. Each server shows how busy it is, and the highlight starts on the one with the most room.
+- **i** shows how busy every server is (see below).
 - **g** brings back the stopped sessions of every server on screen.
 - **Shift** with **↑ ↓** changes the order within one server.
+
+### See how busy each server is
+
+Press **i** (*info*) for a table of every server:
+
+```
+    Server            Sessions  Load     Memory   Disk     Temp
+    home              2         50%      50%      10%      -
+    one               1         10%      25%      50%      47°C    ✓ most room
+    two               0         90%      93%      95%      88°C
+```
+
+- **Load** is how much of its processors is in use. Over 100% means work is waiting.
+- **Memory** and **Disk** are how full they are (the disk is the one with your home folder).
+- **Temp** is the warmest part that reports a temperature. Many virtual servers report none, and then it shows `-`.
+- **Most room** goes to the server whose load and memory are lowest: a good place for the next session.
+
+Numbers turn yellow from 70% and red from 90%. The same numbers show in the details of every session, and wherever olluter asks you to choose a server (**n** for a new session, **m** to move one) each choice says how busy it is, as in `one (25% busy)`.
+
+A server shows "not known" until its olluter is 3.1 or newer: run `olluter --server update`. On a Mac the numbers are a best effort and no temperature is shown.
 
 ### See the same servers everywhere
 
@@ -352,6 +379,12 @@ Run it again after you add a server, or when one was off. If it can't tell how t
 4. Read what will happen on the right, and press **y**.
 
 The name, the note, the windows and the old screen text always go along. The session on the old server is archived, but only once the new one runs. If anything goes wrong before that, or you press **Esc**, the original simply keeps running.
+
+**One session, one place.** What stays on the old server is marked **Moved**, and its details say where it went. That keeps it from running twice by accident:
+
+- A restart, **g** and `olluter --restore` never start it again.
+- If you press **Enter** on it, olluter first asks: *"shop" moved to two. Bring it back here as well? It would then run in two places.* The safe answer is No.
+- When you move the session back, the leftover is tidied away by itself. If you don't need it anymore, **c** removes it.
 
 - **Claude Code** goes on with the same conversation, by itself. If it is working at that moment, olluter warns you: the move cuts that short. Claude has to be installed on the other server, and you have to be signed in to it there. Claude may first ask whether you trust the folder (in a home folder it always does); open the session to answer. It starts as plain `claude --resume`, without other options you may have used.
 - **Other programs** can't move while they run. Each window tells you what was running, and you start it again.
@@ -395,6 +428,8 @@ Press **?** in olluter to see this list on screen.
 | **c** | **close** it for good, together with its record. If it's not running: remove its record (asks first) |
 | **g** | bring back **all** sessions that stopped with a restart |
 | **n** | start a **new** session (name, then optional note) in the first free slot |
+| **w** | **watch**: turn the live view of the highlighted session on or off |
+| **i** | **info**: how busy every server is, and which one has the most room |
 | **f** | **filter**: all, active, quiet, archived |
 | **v** | with other servers added: show all of them, or one at a time |
 | **/** | search names, notes and server names (**Esc** clears the search) |
@@ -447,7 +482,7 @@ The list refreshes by itself every few seconds.
 **One fixed version:** the install command always gets the newest olluter. To get a particular version instead, for example to have the same one on every server, name it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/alvarohernandez365/olluter/main/install.sh | OLLUTER_TAG=v3.0.1 bash
+curl -fsSL https://raw.githubusercontent.com/alvarohernandez365/olluter/main/install.sh | OLLUTER_TAG=v3.1.0 bash
 ```
 
 **Uninstall:**
@@ -515,6 +550,7 @@ Settings, for example `OLLUTER_REFRESH=10 olluter`:
 | `OLLUTER_ACTIVE_MINUTES=10` | how long a session may be quiet before it's "Quiet" (0: only sessions open somewhere are active) |
 | `OLLUTER_SAVE_EVERY=30` | seconds between saves while the menu is open |
 | `OLLUTER_REFRESH=3` | seconds between refreshes of the list |
+| `OLLUTER_WATCH=1` | start with the live view on (key **w**) |
 | `OLLUTER_FIRST_SLOT=1` | set to 0 to count from 0 |
 | `OLLUTER_AUTOSAVE=cron` | make `--autosave on` use cron instead of systemd |
 | `OLLUTER_CLAUDE=claude` | how Claude Code is called on this computer |

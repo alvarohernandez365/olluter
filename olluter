@@ -14,7 +14,7 @@
 # then what to do with it. Inside a session press Ctrl-b then d to come back.
 # Ctrl-x leaves olluter.
 
-OLLUTER_VERSION="3.0.1"
+OLLUTER_VERSION="3.1.0"
 REFRESH_SECONDS="${OLLUTER_REFRESH:-3}"
 FIRST_SLOT="${OLLUTER_FIRST_SLOT:-1}"     # set to 0 to number sessions from 0
 [[ $FIRST_SLOT =~ ^[0-9]+$ ]] || FIRST_SLOT=1
@@ -143,6 +143,7 @@ Settings (environment variables):
   OLLUTER_ACTIVE_MINUTES=10   nothing printed for this long means "Quiet"
   OLLUTER_SAVE_EVERY=30       seconds between saves while the menu is open
   OLLUTER_REFRESH=3           seconds between refreshes of the list
+  OLLUTER_WATCH=1             start with the live view on (key w)
   OLLUTER_FIRST_SLOT=1        set to 0 to count from 0
   OLLUTER_AUTOSAVE=cron       make --autosave on use cron instead of systemd
   OLLUTER_CLAUDE=claude       how Claude Code is called on this computer
@@ -227,11 +228,11 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
 esac
 if (( UTF )); then
   TL="╭"; TR="╮"; BL="╰"; BR="╯"; HZ="─"; VT="│"; PTR="❯"; DOT="◆"; SEP="·"
-  ICON_ON="●"; ICON_OFF="○"; ICON_ARCH="▪"; ICON_LOST="✕"
+  ICON_ON="●"; ICON_OFF="○"; ICON_ARCH="▪"; ICON_LOST="✕"; DEG="°C"
   UPDN="↑↓"; LR="←→"; ENT="⏎"; CHECK="✓"; NOTE_ICON="✎"; ELL="…"; MARK="◂"; UP="↑"; DOWN="↓"; MOVEP="↕"
 else
   TL="+"; TR="+"; BL="+"; BR="+"; HZ="-"; VT="|"; PTR=">"; DOT="@"; SEP="-"
-  ICON_ON="*"; ICON_OFF="o"; ICON_ARCH="-"; ICON_LOST="x"
+  ICON_ON="*"; ICON_OFF="o"; ICON_ARCH="-"; ICON_LOST="x"; DEG=" C"
   UPDN="up/down"; LR="left/right"; ENT="Enter"; CHECK="ok"; NOTE_ICON="+"; ELL="~"; MARK="<"; UP="^"; DOWN="v"; MOVEP="="
 fi
 
@@ -408,6 +409,7 @@ state_label() {  # state_label state -> REPLY, in full
     active) REPLY="Active" ;;
     notactive) REPLY="Quiet" ;;
     archived) REPLY="Archived" ;;
+    moved) REPLY="Moved away" ;;
     offline) REPLY="Its server can't be reached" ;;
     copy) REPLY="Saved copy" ;;
     *) REPLY="Not running since restart" ;;
@@ -418,7 +420,7 @@ state_label() {  # state_label state -> REPLY, in full
 # Checking and reading every record takes a few processes each, so a record is
 # read again only when its line in "ls -li" changes (every save makes a new file).
 RC_ID=(); RC_SIG=(); RC_OK=(); RC_NAME=(); RC_NOTE=(); RC_SLOT=(); RC_CREATED=()
-RC_LAST=(); RC_STATUS=(); RC_PID=(); RC_START=(); RC_WINS=()
+RC_LAST=(); RC_STATUS=(); RC_PID=(); RC_START=(); RC_WINS=(); RC_MOVED=()
 RC_LISTING="?"; DAMAGED_COUNT=0
 
 load_records() {  # load_records " id id " ; ids of running sessions, which need no reading
@@ -429,8 +431,9 @@ load_records() {  # load_records " id id " ; ids of running sessions, which need
   local O_ID=(${RC_ID[@]+"${RC_ID[@]}"}) O_SIG=(${RC_SIG[@]+"${RC_SIG[@]}"}) O_OK=(${RC_OK[@]+"${RC_OK[@]}"})
   local O_NAME=("${RC_NAME[@]}") O_NOTE=("${RC_NOTE[@]}") O_SLOT=("${RC_SLOT[@]}") O_CREATED=("${RC_CREATED[@]}")
   local O_LAST=("${RC_LAST[@]}") O_STATUS=("${RC_STATUS[@]}") O_PID=("${RC_PID[@]}") O_START=("${RC_START[@]}") O_WINS=("${RC_WINS[@]}")
+  local O_MOVED=("${RC_MOVED[@]}")
   RC_ID=(); RC_SIG=(); RC_OK=(); RC_NAME=(); RC_NOTE=(); RC_SLOT=(); RC_CREATED=()
-  RC_LAST=(); RC_STATUS=(); RC_PID=(); RC_START=(); RC_WINS=(); DAMAGED_COUNT=0
+  RC_LAST=(); RC_STATUS=(); RC_PID=(); RC_START=(); RC_WINS=(); RC_MOVED=(); DAMAGED_COUNT=0
   while IFS= read -r line; do
     id=${line##* }
     [[ $id == *.rec ]] || continue
@@ -442,7 +445,7 @@ load_records() {  # load_records " id id " ; ids of running sessions, which need
     if (( old >= 0 )); then
       M_OK=${O_OK[$old]}; M_NAME=${O_NAME[$old]}; M_NOTE=${O_NOTE[$old]}; M_SLOT=${O_SLOT[$old]}
       M_CREATED=${O_CREATED[$old]}; M_LAST=${O_LAST[$old]}; M_STATUS=${O_STATUS[$old]}
-      M_PID=${O_PID[$old]}; M_START=${O_START[$old]}; M_WINS=${O_WINS[$old]}
+      M_PID=${O_PID[$old]}; M_START=${O_START[$old]}; M_WINS=${O_WINS[$old]}; M_MOVED=${O_MOVED[$old]}
     else
       f="$OLLUTER_REC_DIR/$id.rec"
       M_OK=1; rec_valid "$f" || M_OK=0
@@ -451,15 +454,15 @@ load_records() {  # load_records " id id " ; ids of running sessions, which need
     fi
     RC_ID+=("$id"); RC_SIG+=("$sig"); RC_OK+=("$M_OK"); RC_NAME+=("$M_NAME"); RC_NOTE+=("$M_NOTE")
     RC_SLOT+=("$M_SLOT"); RC_CREATED+=("$M_CREATED"); RC_LAST+=("$M_LAST"); RC_STATUS+=("$M_STATUS")
-    RC_PID+=("$M_PID"); RC_START+=("$M_START"); RC_WINS+=("$M_WINS")
+    RC_PID+=("$M_PID"); RC_START+=("$M_START"); RC_WINS+=("$M_WINS"); RC_MOVED+=("$M_MOVED")
     [[ $M_OK == 1 ]] || DAMAGED_COUNT=$(( DAMAGED_COUNT + 1 ))
   done <<<"$listing"
 }
 
-add_row() {  # name created windows attached note state live sid record-id last key [server]
+add_row() {  # name created windows attached note state live sid record-id last key [server] [command] [moved to]
   SESSIONS+=("$1"); S_CREATED+=("$2"); S_WINS+=("$3"); S_ATT+=("$4"); S_NOTE+=("$5")
   S_STATE+=("$6"); S_LIVE+=("$7"); S_SID+=("$8"); S_REC+=("$9"); S_LAST+=("${10}"); S_KEY+=("${11}"); S_SRV+=("${12:-0}")
-  S_CMD+=("${13:-}")
+  S_CMD+=("${13:-}"); S_MOVED+=("${14:-}")
 }
 
 LIVE_SOCK=""
@@ -467,7 +470,7 @@ load_sessions() {  # every row of the current view: this computer, another serve
   local old_key=${S_KEY[$SELECTED]:-} old_name=${SESSIONS[$SELECTED]:-} old_srv=${S_SRV[$SELECTED]:-0}
   local i slot n
   SESSIONS=(); S_CREATED=(); S_WINS=(); S_ATT=(); S_NOTE=(); S_STATE=(); S_LIVE=()
-  S_SID=(); S_REC=(); S_LAST=(); S_KEY=(); S_SRV=(); S_CMD=(); S_REAL=(); SLOT_OF=(); ALL_AT=()
+  S_SID=(); S_REC=(); S_LAST=(); S_KEY=(); S_SRV=(); S_CMD=(); S_MOVED=(); S_REAL=(); SLOT_OF=(); ALL_AT=()
   now
   (( VIEW <= 0 )) && load_local_rows
   if (( VIEW > 0 )); then
@@ -549,8 +552,10 @@ load_local_rows() {  # the sessions and records of this computer
       running)  # it ended by itself while this same tmux server kept going
         [[ -n $SRV_PID && "${RC_PID[$i]} ${RC_START[$i]}" == "$SRV_PID $SRV_START" ]] && state=archived ;;
     esac
+    # it went to another server: kept, but it is not this computer's session anymore
+    [[ $state == archived && -n ${RC_MOVED[$i]} ]] && state=moved
     add_row "${RC_NAME[$i]}" "${RC_CREATED[$i]}" "${RC_WINS[$i]}" 0 "${RC_NOTE[$i]}" "$state" 0 "" \
-      "${RC_ID[$i]}" "${RC_LAST[$i]}" "${RC_ID[$i]}"
+      "${RC_ID[$i]}" "${RC_LAST[$i]}" "${RC_ID[$i]}" 0 "" "${RC_MOVED[$i]}"
     raw+=("${RC_SLOT[$i]}")
   done
 
@@ -794,17 +799,17 @@ rec_valid() {  # rec_valid file -> 0 when the record is whole and intact
   [[ -n $crc && ${crc%% *} == "${last#END }" ]]
 }
 
-rec_meta() {  # rec_meta file -> M_NAME M_NOTE M_SLOT M_CREATED M_LAST M_STATUS M_PID M_START M_WINS
-  M_NAME=""; M_NOTE=""; M_SLOT=""; M_CREATED=0; M_LAST=0; M_STATUS=""; M_PID=""; M_START=""; M_WINS=0
+rec_meta() {  # rec_meta file -> M_NAME M_NOTE M_SLOT M_CREATED M_LAST M_STATUS M_PID M_START M_MOVED M_WINS
+  M_NAME=""; M_NOTE=""; M_SLOT=""; M_CREATED=0; M_LAST=0; M_STATUS=""; M_PID=""; M_START=""; M_MOVED=""; M_WINS=0
   {
     IFS= read -r M_NAME; IFS= read -r M_NOTE; IFS= read -r M_SLOT; IFS= read -r M_CREATED; IFS= read -r M_LAST
-    IFS= read -r M_STATUS; IFS= read -r M_PID; IFS= read -r M_START; IFS= read -r M_WINS
+    IFS= read -r M_STATUS; IFS= read -r M_PID; IFS= read -r M_START; IFS= read -r M_MOVED; IFS= read -r M_WINS
   } < <(LC_ALL=C awk '
     /^win=/ { wins++; next }
     /^(pane|screen)=/ { next }
     { p = index($0, "="); if (p) { k = substr($0, 1, p - 1); if (!(k in v)) v[k] = substr($0, p + 1) } }
     END {
-      n = split("name note slot created last_active status server_pid server_start", want, " ")
+      n = split("name note slot created last_active status server_pid server_start moved_to", want, " ")
       for (i = 1; i <= n; i++) print v[want[i]]
       print wins + 0
     }' "$1" 2>/dev/null)
@@ -812,6 +817,8 @@ rec_meta() {  # rec_meta file -> M_NAME M_NOTE M_SLOT M_CREATED M_LAST M_STATUS 
   [[ $M_NOTE == *\\* ]] && M_NOTE=$(rec_unescape "$M_NOTE")
   [[ $M_CREATED =~ ^[0-9]{1,15}$ ]] && M_CREATED=$(( 10#$M_CREATED )) || M_CREATED=0
   [[ $M_LAST =~ ^[0-9]{1,15}$ ]] && M_LAST=$(( 10#$M_LAST )) || M_LAST=0
+  # only an archived record can have moved away; the name of a server is plain
+  [[ $M_STATUS == archived && $M_MOVED =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || M_MOVED=""
   return 0
 }
 
@@ -911,9 +918,94 @@ SV_NAME=("$HOST"); SV_DEST=(""); SV_PORT=(""); SV_KEY=("")
 SV_UP=(1)              # 1 = answers, 0 = does not, 2 = not asked yet
 SV_ERR=(""); SV_SEEN=(0); SV_IDENT=(""); SV_ROWS=(""); SV_OFF=(0); SV_OLD=("")
 SV_POLL=(""); SV_NEXT=(0); SV_SYNC=(""); SV_SYNC_NEXT=(0); SV_SAVED=("")
+SV_STATS=("")          # how busy each one is, as host_stats says it
 SV_ORDER=(0)           # the order on screen, which is the order in the file
 MY_ADDR=""; MY_PORT="" # how the other servers reach this computer
 RUN_DIR=""; RUN_N=0; SSH_SHARE=0
+
+# ---- how busy a computer is ----
+# One line, the same on every computer:
+#   load|processors|memory in use KB|memory KB|disk in use KB|disk KB|degrees C
+# What a computer can't tell is left empty. Reading it starts two small
+# programs (df, and getconf the first time), so the menu asks every few seconds.
+STAT_CPUS=""
+host_stats() {  # -> REPLY
+  local load="" mt="" ma="" mu="" du="" dt="" temp="" k v f t _
+  REPLY=""
+  if [[ -n ${OLLUTER_FAKE_STATS:-} ]]; then REPLY=$OLLUTER_FAKE_STATS; return 0; fi     # for the tests
+  if [[ -r /proc/loadavg && -r /proc/meminfo ]]; then
+    read -r load _ </proc/loadavg
+    while read -r k v _; do
+      case $k in MemTotal:) mt=$v ;; MemAvailable:) ma=$v ;; esac
+    done </proc/meminfo
+    [[ $mt =~ ^[0-9]+$ && $ma =~ ^[0-9]+$ ]] && mu=$(( mt - ma ))
+    [[ -n $STAT_CPUS ]] || STAT_CPUS=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
+    # the warmest part that reports a temperature (thousandths of a degree)
+    for f in /sys/class/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input; do
+      [[ -r $f ]] || continue
+      t=""; read -r t <"$f" 2>/dev/null
+      [[ $t =~ ^[0-9]{4,6}$ ]] && (( t < 150000 && t > ${temp:-0} )) && temp=$t
+    done
+    [[ -n $temp ]] && temp=$(( temp / 1000 ))
+  elif type -P sysctl >/dev/null 2>&1; then          # a Mac
+    load=$(sysctl -n vm.loadavg 2>/dev/null); load=${load#\{ }; load=${load%% *}
+    [[ -n $STAT_CPUS ]] || STAT_CPUS=$(sysctl -n hw.ncpu 2>/dev/null)
+    mt=$(sysctl -n hw.memsize 2>/dev/null); [[ $mt =~ ^[0-9]+$ ]] && mt=$(( mt / 1024 )) || mt=""
+    mu=$(vm_stat 2>/dev/null | awk '/page size of/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) ps = $i }
+      /Pages active|Pages wired down|occupied by compressor/ { gsub(/\./, "", $NF); n += $NF }
+      END { if (ps && n) printf "%d", n * ps / 1024 }')
+  fi
+  read -r du dt < <(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { print $3, $2 }')
+  REPLY="$load|$STAT_CPUS|$mu|$mt|$du|$dt|$temp"
+}
+
+stats_read() {  # stats_read "line" -> ST_LOAD ST_MEM ST_DISK (percent) ST_TEMP ST_CPUS ST_MEM_KB ST_BUSY ; 1 = it says nothing
+  local load cpus mu mt du dt temp a b
+  ST_LOAD=""; ST_MEM=""; ST_DISK=""; ST_TEMP=""; ST_CPUS=""; ST_MEM_KB=""; ST_BUSY=""
+  IFS='|' read -r load cpus mu mt du dt temp <<<"$1"
+  [[ $cpus =~ ^[0-9]{1,4}$ ]] && (( 10#$cpus > 0 )) && ST_CPUS=$(( 10#$cpus ))
+  if [[ $load =~ ^([0-9]{1,5})(\.([0-9]{1,2}))?$ && -n $ST_CPUS ]]; then
+    a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[3]}00; b=${b:0:2}
+    ST_LOAD=$(( (10#$a * 100 + 10#$b) / ST_CPUS ))
+  fi
+  if [[ $mu =~ ^[0-9]{1,15}$ && $mt =~ ^[0-9]{1,15}$ ]] && (( 10#$mt > 0 && 10#$mu <= 10#$mt )); then
+    ST_MEM=$(( 10#$mu * 100 / 10#$mt )); ST_MEM_KB=$(( 10#$mt ))
+  fi
+  if [[ $du =~ ^[0-9]{1,15}$ && $dt =~ ^[0-9]{1,15}$ ]] && (( 10#$dt > 0 && 10#$du <= 10#$dt )); then
+    ST_DISK=$(( 10#$du * 100 / 10#$dt ))
+  fi
+  [[ $temp =~ ^[0-9]{1,3}$ ]] && (( 10#$temp < 150 )) && ST_TEMP=$(( 10#$temp ))
+  [[ -n $ST_LOAD || -n $ST_MEM ]] || return 1
+  # how busy it is, in one number: whichever is fuller, its processors or its memory
+  ST_BUSY=${ST_LOAD:-0}; (( ${ST_MEM:-0} > ST_BUSY )) && ST_BUSY=$ST_MEM
+  return 0
+}
+
+stats_text() {  # stats_text server-number -> REPLY ; "Load 12%  Memory 61%  Disk 40%  52 C", or nothing
+  REPLY=""
+  stats_read "${SV_STATS[$1]:-}" || return 1
+  [[ -n $ST_LOAD ]] && REPLY+="Load $ST_LOAD%  "
+  [[ -n $ST_MEM ]] && REPLY+="Memory $ST_MEM%  "
+  [[ -n $ST_DISK ]] && REPLY+="Disk $ST_DISK%  "
+  [[ -n $ST_TEMP ]] && REPLY+="$ST_TEMP$DEG"
+  REPLY=${REPLY%  }
+}
+
+least_busy() {  # least_busy server-number... -> REPLY = the one with the most room ; 1 when fewer than two can tell
+  local i best="" low=0 known=0
+  for i in "$@"; do
+    stats_read "${SV_STATS[$i]:-}" || continue
+    known=$(( known + 1 ))
+    if [[ -z $best ]] || (( ST_BUSY < low )); then best=$i; low=$ST_BUSY; fi
+  done
+  REPLY=$best
+  (( known >= 2 ))
+}
+
+local_stats() {  # this computer, for the menu
+  local REPLY
+  host_stats; SV_STATS[0]=$REPLY
+}
 
 servers_load() {  # the servers file: name <tab> user@address <tab> port <tab> key file
   # this computer has a line as well: name <tab> this <tab> user@address <tab> port
@@ -931,6 +1023,7 @@ servers_load() {  # the servers file: name <tab> user@address <tab> port <tab> k
     SV_UP[$SERVER_COUNT]=2; SV_ERR[$SERVER_COUNT]=""; SV_SEEN[$SERVER_COUNT]=0; SV_IDENT[$SERVER_COUNT]=""
     SV_ROWS[$SERVER_COUNT]=""; SV_OFF[$SERVER_COUNT]=0; SV_OLD[$SERVER_COUNT]=""; SV_POLL[$SERVER_COUNT]=""
     SV_NEXT[$SERVER_COUNT]=0; SV_SYNC[$SERVER_COUNT]=""; SV_SYNC_NEXT[$SERVER_COUNT]=5; SV_SAVED[$SERVER_COUNT]=""
+    SV_STATS[$SERVER_COUNT]=""
     SV_ORDER+=("$SERVER_COUNT"); SERVER_COUNT=$(( SERVER_COUNT + 1 ))
   done < <(tr '\t' '|' <"$SERVERS_FILE" 2>/dev/null; echo)
   (( mine )) && SV_ORDER=("${SV_ORDER[@]:1}")      # it has a place of its own in the list
@@ -1013,7 +1106,7 @@ request() {  # request verb key text note slot -> REQ
 
 read_answer() {  # read_answer base -> A_ values ; 1 when it is no complete answer, and A_ERR says why
   local line rc="" head="" done=0 err
-  A_KIND=""; A_TEXT=""; A_ID=""; A_ROWS=""; A_SUMS=""; A_NOW=0; A_IDENT=""; A_VERSION=""; A_ERR=""; A_LINES=()
+  A_KIND=""; A_TEXT=""; A_ID=""; A_ROWS=""; A_SUMS=""; A_NOW=0; A_IDENT=""; A_VERSION=""; A_ERR=""; A_LINES=(); A_STATS=""
   IFS= read -r rc <"$1.rc"
   while IFS= read -r line; do
     if [[ -z $head ]]; then          # a login message may come before the answer
@@ -1025,6 +1118,7 @@ read_answer() {  # read_answer base -> A_ values ; 1 when it is no complete answ
       'C '*) A_SUMS+="${line#C }"$'\n' ;;
       'F '*) line=${line#F }; A_KIND=${line%% *}; A_TEXT=${line#* }; A_TEXT=${A_TEXT//[[:cntrl:]]/ } ;;
       'N '*) A_ID=${line#N } ;;
+      'S '*) A_STATS=${line#S }; [[ $A_STATS =~ ^[0-9.|]{6,120}$ ]] || A_STATS="" ;;
       'D '*) A_LINES+=("${line#D }") ;;
       END) done=1; break ;;
     esac
@@ -1059,6 +1153,7 @@ take_answer() {  # take_answer number ; remember the rows that read_answer found
   local i=$1 old=${SV_IDENT[$1]}
   now
   SV_UP[$i]=1; SV_ERR[$i]=""; SV_SEEN[$i]=$NOW; SV_IDENT[$i]=$A_IDENT; SV_ROWS[$i]=$A_ROWS
+  SV_STATS[$i]=$A_STATS
   SV_OFF[$i]=$(( A_NOW > 0 ? NOW - 10#$A_NOW : 0 ))
   (( SV_OFF[$i] > -3 && SV_OFF[$i] < 3 )) && SV_OFF[$i]=0
   [[ $old == "$A_IDENT" ]] || scan_copies "$i"
@@ -1099,8 +1194,8 @@ scan_copies() {  # scan_copies number -> SV_OLD ; copies from before the server 
 }
 
 load_server_rows() {  # load_server_rows number ; adds its rows, from the last answer
-  local s=$1 live state created last wins att slot key name note cmd i n off=${SV_OFF[$1]}
-  while IFS=$US read -r live state created last wins att slot key name note cmd; do
+  local s=$1 live state created last wins att slot key name note cmd moved i n off=${SV_OFF[$1]}
+  while IFS=$US read -r live state created last wins att slot key name note cmd moved; do
     [[ -n $name && $key =~ ^([A-Za-z0-9]+/)?[A-Za-z0-9._-]+$ ]] || continue
     [[ $live == 1 ]] || live=0
     case $state in active|notactive|archived|lost|copy) ;; *) state=lost ;; esac
@@ -1116,8 +1211,10 @@ load_server_rows() {  # load_server_rows number ; adds its rows, from the last a
       case $state in archived|copy) ;; *) state=offline ;; esac
     fi
     name=${name//[[:cntrl:]]/ }; note=${note//[[:cntrl:]]/ }; cmd=${cmd//[[:cntrl:]]/ }
+    [[ $moved =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || moved=""
+    if [[ $state == archived && -n $moved ]]; then state=moved; else moved=""; fi
     i=${#SESSIONS[@]}
-    add_row "$name" "$created" "$(( 10#$wins ))" "$(( 10#$att ))" "$note" "$state" "$live" "" "$key" "$last" "${SV_NAME[$s]}:$key" "$s" "$cmd"
+    add_row "$name" "$created" "$(( 10#$wins ))" "$(( 10#$att ))" "$note" "$state" "$live" "" "$key" "$last" "${SV_NAME[$s]}:$key" "$s" "$cmd" "$moved"
     if [[ $slot =~ ^[0-9]{1,4}$ ]]; then slot=$(( 10#$slot )); else slot=$FIRST_SLOT; fi
     if (( VIEW < 0 )); then
       n=$ROW_N; ROW_N=$(( ROW_N + 1 ))
@@ -2308,13 +2405,14 @@ wrap_text() {  # wrap_text "text" width  -> WRAP[]
 # cannot count, so previews show ".." for them. Invisible joiners are dropped.
 W4=$'[\xf0-\xf4][\x80-\xbf][\x80-\xbf][\x80-\xbf]'; W3=$'[\xe3-\xed][\x80-\xbf][\x80-\xbf]'
 JOINERS=$'s/\xe2\x80\x8d//g;s/\xef\xb8\x8f//g'
+PREVIEW_LINES=40       # how much of a screen the details ask for; the live view asks for more
 preview_filter() {  # [1] ; screen text on stdin -> its last lines, safe to show in a panel
   # with 1, the lines up to the first "D|" come before the screen and are all kept
-  LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C awk -v head="${1:-0}" '
+  LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C awk -v head="${1:-0}" -v keep="$PREVIEW_LINES" '
     { gsub(/\t/, "    ") }
     head == 1 { print; if ($0 ~ /^D\|/) head = 0; next }
-    { n++; l[n % 80] = $0; if ($0 ~ /[^ ]/) last = n }
-    END { for (i = (last > 40 ? last - 39 : 1); i <= last; i++) print l[i % 80] }' |
+    { n++; l[n % 256] = $0; if ($0 ~ /[^ ]/) last = n }
+    END { for (i = (last > keep ? last - keep + 1 : 1); i <= last; i++) print l[i % 256] }' |
     LC_ALL=C sed -e "$JOINERS" -e "s/$W4/../g" -e "s/$W3/../g"
 }
 
@@ -2354,6 +2452,7 @@ state_style() {  # state -> SC (colour), SI (icon), SS (short text)
     active)    SC=$OK;    SI=$ICON_ON;   SS="Active" ;;
     notactive) SC=$DIM;   SI=$ICON_OFF;  SS="Quiet" ;;
     archived)  SC=$DIM;   SI=$ICON_ARCH; SS="Archived" ;;
+    moved)     SC=$DIM;   SI=$ICON_ARCH; SS="Moved" ;;
     offline)   SC=$DIM;   SI=$ICON_LOST; SS="Offline" ;;
     copy)      SC=$DIM;   SI=$ICON_ARCH; SS="Saved copy" ;;
     *)         SC=$BAD;   SI=$ICON_LOST; SS="Not running" ;;
@@ -2579,7 +2678,7 @@ record_details() {  # record_details file signature ; the same signature is not 
 
 rfield() {  # rfield label text ; one "label  text" line
   local l REPLY
-  [[ -n $2 ]] || return 0
+  [[ -n $2 ]] || return 0             # an empty label continues the line above
   padr "$1" 9; l=$REPLY; plain "$2"; trunc "$REPLY" $(( INNER_R - 9 ))
   radd "$l$REPLY" "$DIM$l$RST$REPLY"
 }
@@ -2595,7 +2694,9 @@ build_detail_panel() {  # needs INNER_R, RH, COMPACT
     done
     return
   fi
-  local i w=$INNER_R line wi wa wn wnames="" shown=0 n room note_max t SC SI SS REPLY
+  local i w=$INNER_R line wi wa wn wnames="" shown=0 n room note_max t r SC SI SS REPLY
+  PREVIEW_LINES=40
+  if (( WATCH )); then PREVIEW_LINES=$RH; (( PREVIEW_LINES > 200 )) && PREVIEW_LINES=200; fi
   if (( VISIBLE == 0 )); then
     if filtered; then
       radd "Nothing to show" "$BOLD${ACC}Nothing to show$RST"; radd "" ""
@@ -2620,6 +2721,7 @@ build_detail_panel() {  # needs INNER_R, RH, COMPACT
   i=$SELECTED
   plain "${SESSIONS[$i]}"; trunc "$REPLY" "$w"; radd "$REPLY" "$ACC$BOLD$REPLY$RST"
   state_style "${S_STATE[$i]}"; state_label "${S_STATE[$i]}"; SS="$SI $REPLY"
+  [[ ${S_STATE[$i]} == moved ]] && SS="$SI Moved to ${S_MOVED[$i]}"
   if [[ ${S_LIVE[$i]} == 1 ]]; then
     [[ ${S_ATT[$i]} != 0 ]] && SS+=", open right now"
     ago "${S_CREATED[$i]}"; t="  $SEP  started $REPLY"
@@ -2635,7 +2737,24 @@ build_detail_panel() {  # needs INNER_R, RH, COMPACT
   if (( SERVER_COUNT > 1 )); then
     server_state "${S_SRV[$i]}"; rfield "Server" "${SV_NAME[${S_SRV[$i]}]}${REPLY:+, $REPLY}"
   fi
+  if ! server_down "${S_SRV[$i]}" && stats_text "${S_SRV[$i]}"; then
+    t=$REPLY; (( ${#t} > w - 9 )) && t=${t%  Disk*}
+    if (( SERVER_COUNT > 1 )); then rfield "" "$t"; else rfield "Computer" "$t"; fi
+  fi
   (( D_WAIT )) && radd "Reading it from the server..." "${DIM}Reading it from the server...$RST"
+
+  # the live view: the whole panel follows the screen of a running session
+  if (( WATCH )) && [[ ${S_LIVE[$i]} == 1 ]]; then
+    (( COMPACT )) || radd "" ""
+    radd "Live view   (w turns it off)" "${BOLD}Live view$RST   $DIM($RST$ACC${BOLD}w$RST$DIM turns it off)$RST"
+    room=$(( RH - RROWS )); n=${#D_SCREEN[@]}
+    if (( n == 0 && D_WAIT == 0 )); then radd "Nothing on its screen yet." "${DIM}Nothing on its screen yet.$RST"; fi
+    (( n > room )) || room=$n
+    for (( r = n - room; r < n; r++ )); do
+      plain "${D_SCREEN[$r]}"; trunc "$REPLY" "$w"; radd "$REPLY" "$REPLY"
+    done
+    return
+  fi
 
   n=${#D_WINS[@]}
   if (( COMPACT || n < 2 )); then
@@ -2735,7 +2854,9 @@ list_keys() {  # width -> KEYS1 KEYS2 ; only what is needed most, "?" has the re
   key_line "$w" "${items[@]}"; KEYS1=$REPLY
   (( SERVER_COUNT > 1 )) && view=("v|One server")
   (( SERVER_COUNT > 1 && VIEW >= 0 )) && view=("v|Next server")
-  if (( w >= 72 )); then key_line "$w" "n|New" "/|Search" ${view[@]+"${view[@]}"} "f|Filter" "?|All keys" "q|Leave"
+  if (( w >= 72 )); then
+    local live="w|Live view"; (( WATCH )) && live="w|Live view off"
+    key_line "$w" "n|New" "/|Search" ${view[@]+"${view[@]}"} "f|Filter" "?|All keys" "q|Leave" "i|Servers" "$live"
   else key_line "$w" "?|All keys" "q|Leave" "n|New" "/|Search" ${view[@]+"${view[@]}"} "f|Filter"; fi
   KEYS2=$REPLY
 }
@@ -2756,6 +2877,8 @@ HELP_TEXT=(
   "c|Close it for good, together with its record. For one that is not running: remove its record."
   "g|Bring back every session that stopped with a restart. Archived ones stay archived."
   "n|New session."
+  "w|Live view on or off: the right side follows the screen of the highlighted session, without opening it."
+  "i|How busy every server is: load, memory, disk and temperature. It also tells which one has the most room."
   "f|Show all, active, quiet or archived sessions."
   "v|With other servers added: show all of them, or one at a time."
   "/|Search names and notes. Esc clears the search."
@@ -2767,12 +2890,14 @@ HELP_TEXT=(
   "Active|Open somewhere, or something was printed in the last $ACTIVE_MINUTES minutes."
   "Quiet|Still running, but nothing was printed for a while."
   "Archived|Not running. Its record is kept, so you can bring it back."
+  "Moved|It runs on another server now. What stayed here is kept, and olluter asks before it starts a second one."
   "Not running|It stopped with a restart of the computer or of tmux."
   "Offline|Its server can't be reached. You see the last copy saved on this computer."
   "Saved copy|Its server lost its records, for example after a new disk. The copy is on this computer."
   "#Other servers"
   "|To see the same servers wherever you start olluter: olluter --server share. Needed once, and after adding a server."
-  "|m moves a session. You choose the server and whether its project folder goes along. The original is archived once the new one runs. Programs other than Claude are not started again."
+  "|m moves a session. You choose the server and whether its project folder goes along. The original is archived and marked as moved once the new one runs. Programs other than Claude are not started again."
+  "|Where you choose a server, each one shows how busy it is, and the highlight starts on the one with the most room."
   "|Add one with olluter --server add NAME USER@ADDRESS. Every key works on its sessions too, and ctrl-b d brings you back here."
   "|With all servers on screen the rows are just counted. Press v to see one server with its own numbers and free slots."
   "|When a server is offline, o can bring a session back on another one, from its saved copy. Programs are not started again."
@@ -2818,6 +2943,53 @@ draw_help() {  # needs COLS and ROWS
   OUT+="$ESC[J"$'\n'"$REPLY"
 }
 
+pct_cell() {  # pct_cell percent width -> CELL (plain) and CELLF (coloured) ; nothing known shows "-"
+  local c=""
+  CELL="-"; [[ -n $1 ]] && CELL="$1%"
+  padr "$CELL" "$2"; CELL=$REPLY
+  if [[ -n $1 ]]; then (( $1 >= 90 )) && c=$BAD; (( $1 >= 70 && $1 < 90 )) && c=$WARN; fi
+  CELLF="$c$CELL$RST"
+}
+
+draw_servers() {  # every server and how busy it is ; needs COLS and ROWS
+  local s n line fan best="" up=() REPLY CELL CELLF wn=16 t
+  for s in "${SV_ORDER[@]}"; do
+    (( ${#SV_NAME[$s]} + 2 > wn )) && wn=$(( ${#SV_NAME[$s]} + 2 ))
+    server_down "$s" || up+=("$s")
+  done
+  (( wn > 30 )) && wn=30
+  least_busy ${up[@]+"${up[@]}"} && best=$REPLY
+  OUT="$ESC[H  $ACC${BOLD}olluter $OLLUTER_VERSION$RST$DIM - servers$RST$ESC[K"$'\n'"$ESC[K"$'\n'
+  padr "Server" "$wn"; OUT+="    $BOLD$REPLY  Sessions  Load     Memory   Disk     Temp$RST$ESC[K"$'\n'
+  for s in "${SV_ORDER[@]}"; do
+    trunc "${SV_NAME[$s]}" $(( wn - 1 )); padr "$REPLY" "$wn"; fan="    $ACC$REPLY$RST  "
+    if server_down "$s"; then
+      server_state "$s"; OUT+="$fan$BAD$ICON_LOST$RST $DIM$REPLY$RST$ESC[K"$'\n'; continue
+    fi
+    if (( s == 0 )); then n=$(tmux list-sessions -F x 2>/dev/null | wc -l); n=$(( n ))
+    else n=0
+      while IFS= read -r line; do [[ $line == "1$US"* ]] && n=$(( n + 1 )); done <<<"${SV_ROWS[$s]}"
+    fi
+    padr "$n" 10; fan+=$REPLY
+    if stats_read "${SV_STATS[$s]:-}"; then
+      pct_cell "$ST_LOAD" 9; fan+=$CELLF; pct_cell "$ST_MEM" 9; fan+=$CELLF; pct_cell "$ST_DISK" 9; fan+=$CELLF
+      if [[ -n $ST_TEMP ]]; then
+        t=""; (( ST_TEMP >= 85 )) && t=$BAD; (( ST_TEMP >= 70 && ST_TEMP < 85 )) && t=$WARN
+        padr "$ST_TEMP$DEG" 8; fan+="$t$REPLY$RST"
+      else padr "-" 8; fan+=$REPLY; fi
+      [[ $s == "$best" ]] && fan+="$OK$CHECK most room$RST"
+    elif [[ ${SV_UP[$s]:-1} == 2 ]]; then fan+="${DIM}connecting$ELL$RST"
+    else fan+="${DIM}not known. If its olluter is older: olluter --server update$RST"; fi
+    OUT+="$fan$ESC[K"$'\n'
+  done
+  OUT+="$ESC[K"$'\n'
+  local w=$(( COLS - 8 )) WRAP=(); (( w > 84 )) && w=84; (( w < 30 )) && w=30
+  wrap_text "Load is how much of its processors is in use; over 100% means work is waiting. Memory and Disk are how full they are. Temp is the warmest part that reports a temperature. \"Most room\" goes to the server whose load and memory are lowest: a good place for the next session." "$w"
+  for t in "${WRAP[@]}"; do OUT+="    $DIM$t$RST$ESC[K"$'\n'; done
+  key_line "$COLS" "any key|Go back"
+  OUT+="$ESC[J"$'\n'"$REPLY"
+}
+
 # ====================================================================
 #  drawing
 # ====================================================================
@@ -2848,6 +3020,7 @@ draw() {
   [[ $ROWS =~ ^[1-9][0-9]*$ ]] || ROWS=$(tput lines 2>/dev/null || echo 24)
   [[ $COLS =~ ^[1-9][0-9]*$ ]] || COLS=$(tput cols 2>/dev/null || echo 80)
   if [[ $MODE == help ]]; then draw_help; paint; return; fi
+  if [[ $MODE == servers ]]; then draw_servers; paint; return; fi
   (( COLS < 44 )) && COLS=44
   total=$(( COLS - 4 )); (( total > 144 )) && total=144
   (( total >= 92 )) && side=1
@@ -2920,6 +3093,7 @@ draw() {
       case $CONFIRM_KIND in
         archive) b[0]="Archive \"$t\"$on?$RST Its record is kept, then the session closes."; r="Yes, archive it" ;;
         remove)  b[0]="Remove the record of \"$t\"$on?$RST It cannot be brought back after that."; r="Yes, remove it" ;;
+        restore) b[0]="\"$t\" moved to $TARGET_MOVED. Bring it back${on:- here} as well?$RST It would then run in two places."; r="Yes, bring it back" ;;
         *)       b[0]="Close \"$t\"$on?$RST Everything in it stops, and its record is removed."; r="Yes, close it" ;;
       esac
       b[0]="   $BAD$BOLD${b[0]}"
@@ -3008,7 +3182,7 @@ get_lock() {  # get_lock "what did not happen" ; for changes that must not race 
 set_target() {  # remember the highlighted row
   TARGET=${SESSIONS[$SELECTED]:-}; TARGET_KEY=${S_KEY[$SELECTED]:-}
   TARGET_LIVE=${S_LIVE[$SELECTED]:-1}; TARGET_ID=${S_REC[$SELECTED]:-}
-  TARGET_SRV=${S_SRV[$SELECTED]:-0}; TARGET_STATE=${S_STATE[$SELECTED]:-}
+  TARGET_SRV=${S_SRV[$SELECTED]:-0}; TARGET_STATE=${S_STATE[$SELECTED]:-}; TARGET_MOVED=${S_MOVED[$SELECTED]:-}
   row_actions
 }
 
@@ -3337,6 +3511,7 @@ confirm_action() {
   case $CONFIRM_KIND in
     archive) archive_session ;;
     remove) remove_saved_record ;;
+    restore) restore_saved ;;
     *) close_session ;;
   esac
 }
@@ -3349,7 +3524,9 @@ run_action() {  # open | restore | rename | note | archive | close | remove | ba
   fi
   case $1 in
     open) open_session "$TARGET" ;;
-    restore) restore_saved ;;
+    restore)
+      # it runs on another server now: a second one here needs a clear yes
+      if [[ $TARGET_STATE == moved ]]; then MODE=confirm; CONFIRM=1; CONFIRM_KIND=restore; else restore_saved; fi ;;
     bring) bring_back_elsewhere ;;
     move) move_session ;;
     rename) rename_row ;;
@@ -3376,6 +3553,9 @@ action_key() {  # run the action whose key was pressed, if the row has it
 # ====================================================================
 KEY_WAIT=1             # seconds to wait for a key; short while an answer is on its way
 SV_DIRTY=0             # new rows arrived
+WATCH=0                # 1 = the details follow the screen of the highlighted session (key w)
+[[ ${OLLUTER_WATCH:-0} == 1 ]] && WATCH=1
+LAST_TICK=-1; STATS_NEXT=0
 DET_KEY=""; DET_BASE=""; DET_AT=0; DET_LINES=(); DET_FILE=""; DET_SHOWN=""     # details of the highlighted row
 
 servers_start() {
@@ -3421,10 +3601,11 @@ servers_tick() {  # start questions that are due, and pick up answers; never wai
     elif [[ $DET_FILE != "$DET_KEY" ]]; then DET_FILE=$DET_KEY; DET_LINES=(); fi
     rm -f "$DET_BASE".*; DET_BASE=""; DET_AT=$SECONDS; NEED_DRAW=1
   fi
-  if [[ -z $DET_BASE && -n $DET_SHOWN ]] && [[ $DET_SHOWN != "$DET_FILE" || $(( SECONDS - DET_AT )) -ge $REFRESH_SECONDS ]]; then
+  i=$REFRESH_SECONDS; (( WATCH )) && i=1         # the live view asks every second
+  if [[ -z $DET_BASE && -n $DET_SHOWN ]] && [[ $DET_SHOWN != "$DET_FILE" || $(( SECONDS - DET_AT )) -ge $i ]]; then
     i=${DET_SHOWN%%:*}
     if ! server_down "$i"; then
-      run_name; DET_BASE=$REPLY; DET_KEY=$DET_SHOWN; request details "${DET_SHOWN#*:}"
+      run_name; DET_BASE=$REPLY; DET_KEY=$DET_SHOWN; request details "${DET_SHOWN#*:}" "$PREVIEW_LINES"
       remote_run "$i" "$DET_BASE" 20 "$AGENT_SH" <<<"$REQ" &
     fi
   fi
@@ -3509,15 +3690,21 @@ open_remote() {
 }
 
 pick_server() {  # pick_server "title" preferred [server to leave out] -> PICK ; 1 = cancelled
-  local i at=0 picks=() labels=()
+  local i at=0 picks=() labels=() title=$1 REPLY
   for i in "${SV_ORDER[@]}"; do
     [[ $i == "${3:-}" ]] || server_down "$i" && continue
     [[ $i == "$2" ]] && at=${#picks[@]}
-    picks+=("$i"); labels+=("${SV_NAME[$i]}")
+    picks+=("$i")
+    if stats_read "${SV_STATS[$i]:-}"; then labels+=("${SV_NAME[$i]} ($ST_BUSY% busy)"); else labels+=("${SV_NAME[$i]}"); fi
   done
   (( ${#picks[@]} )) || { flash_warn "No other server can be reached right now."; return 1; }
   if (( ${#picks[@]} == 1 )); then PICK=${picks[0]}; return 0; fi
-  choose "$1" "$at" "${labels[@]}" || return 1
+  # the highlight starts on the one with the most room
+  if least_busy "${picks[@]}"; then
+    for i in "${!picks[@]}"; do [[ ${picks[$i]} == "$REPLY" ]] && at=$i; done
+    title+="  ${SV_NAME[$REPLY]} has the most room."
+  fi
+  choose "$title" "$at" "${labels[@]}" || return 1
   PICK=${picks[$CHOICE]}
 }
 
@@ -3760,7 +3947,7 @@ move_steps() {
   elif (( copy )); then human "$size"; SUMMARY+=("" "~/$folder goes along ($REPLY). It also stays on ${SV_NAME[$from]}.")
   elif (( have )); then SUMMARY+=("" "It uses the ~/$folder that is on ${SV_NAME[$to]}.")
   else SUMMARY+=("" "No project folder goes along."); fi
-  SUMMARY+=("" "When it runs on ${SV_NAME[$to]}, the one on ${SV_NAME[$from]} is archived.")
+  SUMMARY+=("" "When it runs on ${SV_NAME[$to]}, the one on ${SV_NAME[$from]} is archived and marked as moved, so it is not started twice by accident.")
   title="Move \"$name\" to ${SV_NAME[$to]}?"
   (( busy )) && [[ -n $resume ]] && title="Claude is working. Move \"$name\" to ${SV_NAME[$to]} anyway?"
   choose "$title" 0 "No, go back" "Yes, move it" && (( CHOICE == 1 )) || { flash_info "Cancelled. Nothing was moved."; return; }
@@ -3797,8 +3984,9 @@ move_steps() {
     load_sessions; return
   fi
   key=$A_ID; (( to > 0 )) && { take_answer "$to"; key="${SV_NAME[$to]}:$A_ID"; }
-  if move_ask "$from" "Archiving the original" 60 archive "$id"; then
+  if move_ask "$from" "Archiving the original" 60 archive "$id" "${SV_NAME[$to]}"; then
     (( from > 0 )) && take_answer "$from"
+    (( copy )) && said+=" ~/$folder is still on ${SV_NAME[$from]} as well."
     flash_ok "Moved $BOLD$name$RST to ${SV_NAME[$to]}.$said"
   else flash_warn "\"$name\" runs on ${SV_NAME[$to]} now, but the one on ${SV_NAME[$from]} could not be archived: $MOVE_ERR"; fi
   FILTER=all; SEARCH=""
@@ -4003,13 +4191,15 @@ agent_ident() {  # REPLY = the identity of this computer's saved records
 }
 
 agent_rows() {
-  local slot i id name note
+  local slot i id name note st
   load_sessions
   for slot in "${!ALL_AT[@]}"; do
     i=${ALL_AT[$slot]}; id=${S_REC[$i]}
     [[ -n $id ]] || id=$(session_id "${SESSIONS[$i]}")
     name=${SESSIONS[$i]//[[:cntrl:]]/ }; note=${S_NOTE[$i]//[[:cntrl:]]/ }
-    printf 'R %s\n' "${S_LIVE[$i]}$US${S_STATE[$i]}$US${S_CREATED[$i]}$US${S_LAST[$i]}$US${S_WINS[$i]}$US${S_ATT[$i]}$US$slot$US$id$US$name$US$note$US${S_CMD[$i]//[[:cntrl:]]/ }"
+    # an older olluter knows "archived" only; where it went is one more field at the end
+    st=${S_STATE[$i]}; [[ $st == moved ]] && st=archived
+    printf 'R %s\n' "${S_LIVE[$i]}$US$st$US${S_CREATED[$i]}$US${S_LAST[$i]}$US${S_WINS[$i]}$US${S_ATT[$i]}$US$slot$US$id$US$name$US$note$US${S_CMD[$i]//[[:cntrl:]]/ }$US${S_MOVED[$i]}"
   done
 }
 
@@ -4048,7 +4238,7 @@ agent_check() {  # which of the servers in its list can this one reach?
 }
 
 agent_main() {
-  local line k v verb="" key="" text="" note="" slot="" tmp="" id pair i REPLY
+  local line k v verb="" key="" text="" note="" slot="" tmp="" id pair i mid="" REPLY
   trap - EXIT INT TERM WINCH
   draw() { :; }; schedule_save() { :; }       # no screen here; saving happens at the end
   servers_tick() { :; }
@@ -4095,7 +4285,9 @@ agent_main() {
   id=$key
   case $verb in
     list) ;;
-    details) agent_target "$key" && agent_details; echo END; return 0 ;;
+    details)
+      [[ $text =~ ^[0-9]{1,3}$ ]] && (( 10#$text >= 5 && 10#$text <= 200 )) && PREVIEW_LINES=$(( 10#$text ))
+      agent_target "$key" && agent_details; echo END; return 0 ;;
     sync)
       save_all_records 5
       ( cd "$OLLUTER_REC_DIR" 2>/dev/null && cksum -- *.rec 2>/dev/null ) | sed -n 's/^\([0-9]* [0-9]* .*\)\.rec$/C \1/p' ;;
@@ -4132,11 +4324,18 @@ agent_main() {
       done ;;
     note|rename|archive|close|remove|restore)
       if agent_target "$key"; then
+        mid=$TARGET_ID
+        [[ $verb == archive && -z $mid && $TARGET_LIVE == 1 ]] && mid=$(session_id "$TARGET")
         case $verb in
           note) set_note "$text" ;;
           rename) set_name "${text//[.:\$\\]/-}" ;;
           archive|close)
-            if (( TARGET_LIVE )); then "${verb}_session"; else flash_warn "\"$TARGET\" isn't running anymore."; fi ;;
+            if (( TARGET_LIVE )); then "${verb}_session"; else flash_warn "\"$TARGET\" isn't running anymore."; fi
+            # the end of a move: the record says where the session went, so that
+            # nobody starts it here a second time by accident
+            if [[ $verb == archive && $FLASH_KIND == ok && -n $mid && $text =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+              rec_set_field "$mid" moved_to "$text" || flash_warn "\"$TARGET\" was archived, but could not be marked as moved."
+            fi ;;
           remove) if (( TARGET_LIVE )); then flash_warn "\"$TARGET\" is running again, so its record was kept."; else remove_saved_record; fi ;;
           restore) if (( TARGET_LIVE )); then flash_warn "\"$TARGET\" is already running."; else restore_saved; fi ;;
         esac
@@ -4146,6 +4345,7 @@ agent_main() {
   [[ -n $tmp ]] && rm -f -- "$tmp"
   [[ -n $FLASH_KIND ]] && printf 'F %s %s\n' "$FLASH_KIND" "${FLASH_TEXT//[[:cntrl:]]/ }"
   [[ -n $id ]] && printf 'N %s\n' "$id"
+  host_stats; printf 'S %s\n' "$REPLY"
   agent_rows
   echo END
 }
@@ -4162,6 +4362,15 @@ main() {
   for slot in "${!ROW_AT[@]}"; do (( S_SRV[${ROW_AT[$slot]}] == 0 )) && { SELECTED=${ROW_AT[$slot]}; break; }; done
   while true; do
     (( SERVER_COUNT > 1 )) && servers_tick
+    if (( SECONDS != LAST_TICK )); then
+      LAST_TICK=$SECONDS
+      # what moves by itself: the live view and the servers screen, once a second
+      { [[ $MODE == servers ]] || { (( WATCH )) && [[ $MODE == list ]]; }; } && NEED_DRAW=1
+      if (( SECONDS >= STATS_NEXT )); then
+        STATS_NEXT=$(( SECONDS + REFRESH_SECONDS )); try=${SV_STATS[0]}; local_stats
+        [[ $try == "${SV_STATS[0]}" ]] || NEED_DRAW=1
+      fi
+    fi
     (( NEED_DRAW )) && draw
     if ! read_key "$KEY_WAIT"; then
       [[ $KEY_WAIT == 1 ]] || continue        # a short look at what the servers answered
@@ -4188,6 +4397,7 @@ main() {
           ' ') HELP_TOP=$(( HELP_TOP + HELP_PAGE )) ;;
           *) MODE=list ;;
         esac ;;
+      servers) MODE=list ;;
       search) search_input ;;
       list)
         FLASH=""
@@ -4236,6 +4446,11 @@ main() {
             elif has_gaps; then renumber; schedule_save; flash_ok "Renumbered: $FIRST_SLOT to $MAXSLOT, no gaps."
             else flash_info "Nothing to renumber: there are no gaps."; fi ;;
           '?'|h|H) MODE=help; HELP_TOP=0 ;;
+          i|I) MODE=servers ;;
+          w|W)
+            WATCH=$(( 1 - WATCH )); DET_AT=0
+            if (( WATCH )); then flash_ok "Live view is on: the right side follows the highlighted session. w turns it off."
+            else flash_info "Live view is off."; fi ;;
           q|Q) quit ;;
           ESC)
             if [[ -n $SEARCH ]]; then SEARCH=""; LIST_TOP=0; filter_sessions; flash_info "Search cleared."; fi ;;
