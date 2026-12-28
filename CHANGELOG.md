@@ -17,6 +17,8 @@ The newest version is at the top. To install one particular version, see
   server is marked "Moved" and says where it went. A restart, **g** and
   `olluter --restore` never start it, and opening it asks first, because it
   would then run in two places.
+- The checks wait for a menu that just closed to finish saving before they
+  go on. With tmux 3.2 (Ubuntu 22.04) the next check could lose its sessions.
 - Servers need olluter 3.1 too for their numbers and the "Moved" mark:
   `olluter --server update`. Older ones keep working as before.
 

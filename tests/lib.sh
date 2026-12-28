@@ -18,6 +18,7 @@ need() {  # need <program> <what to install>: say clearly what is missing
 }
 [ "$(id -u)" != 0 ] || fail "run the tests as a normal user, not as root (root may do everything, so the permission tests would prove nothing)"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required for the menu tests"
+need pgrep procps
 command -v tmux >/dev/null 2>&1 || fail "tmux not found (looked for \$HOME/tmuxkit/tmux and PATH) — tests need real tmux, not a stub"
 TMUX_BIN=$(command -v tmux)
 
@@ -123,7 +124,11 @@ printf '#!/bin/sh\necho Linger=yes\n' > "$SB_HOME/bin/loginctl"
 chmod +x "$SB_HOME/bin/systemctl" "$SB_HOME/bin/crontab" "$SB_HOME/bin/loginctl"
 
 # more helpers ----------------------------------------------------------
+no_olluter() { ! pgrep -u "$(id -u)" -f "$OLLUTER" >/dev/null 2>&1; }
 fresh_state() {  # fresh_state <name>: stop our server, use an empty state folder
+  # A menu that just closed may still be saving in the background. Let it finish:
+  # otherwise it looks at the next test's sessions with the last test's notes.
+  wait_until 20 no_olluter || fail "an olluter from the test before is still running"
   tmux kill-server >/dev/null 2>&1
   wait_until 10 no_server || fail "the private server did not stop"
   export XDG_STATE_HOME=$SANDBOX/$1
